@@ -1,0 +1,39 @@
+# Contributing to Crosshair
+
+## Build and test
+
+Install [rustup](https://rustup.rs). It reads the Rust version from `rust-toolchain.toml`.
+
+```sh
+cargo run
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+A build from source never updates itself, because it has no update key.
+
+## Render the settings window to an image
+
+```sh
+cargo run -- --snap out/settings.png --scene pixelated
+```
+
+The scenes are listed under `scenes` in `src/app.rs`. The README images in `docs/screenshots` come from
+`scripts/screenshots.sh`. Run it after you change the settings window.
+
+## Publish a release
+
+Before the first release, run `scripts/setup-release.sh` once. It needs the GitHub repository and a signed-in `gh`.
+The script creates the key that signs updates and stores the private half as a GitHub Actions secret.
+
+If that secret is lost, installed copies can't update anymore, because no other copy of the key exists.
+
+For every release:
+
+1. Set `version` in `Cargo.toml`.
+2. Run `cargo check` to update `Cargo.lock`.
+3. Commit both files and push them.
+4. Push a tag with the same version, for example `git tag v0.2.0 && git push origin v0.2.0`.
+
+`.github/workflows/release.yml` then builds every platform, signs `latest.json`, and publishes the release.
