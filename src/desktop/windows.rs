@@ -101,5 +101,5 @@ fn program(window: HWND, titled: bool) -> Option<Program> {
     };
     let path = String::from_utf16_lossy(&buffer[..length as usize]);
     let name = path.rsplit('\\').next().filter(|name| found != 0 && !name.is_empty())?;
-    Some(Program { name: name.into(), alias: None, title })
+    Some(Program { name: name.into(), alias: None, title, icon: titled.then(|| path.clone().into()) })
 }

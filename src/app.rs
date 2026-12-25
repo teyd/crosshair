@@ -1,5 +1,6 @@
 //! The app's state and everything that changes it: profiles, the overlay, hotkeys, tray, disk.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,9 +8,9 @@ use std::time::Duration;
 
 use rune::prefs::{FromPrefsValue, Prefs, PrefsError, ToPrefsValue};
 use rune::{
-    App, AppHandle, AppSpec, Cx, Display, DisplayTarget, El, ExclusiveZone, OverlayHandle, OverlayInput,
-    OverlayOptions, OverlayPlacement, OverlaySpec, Shape, Shortcut, ShortcutError, ShortcutId, TextEdit, Tray,
-    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, canvas_with, el,
+    App, AppHandle, AppSpec, Cx, Display, DisplayTarget, El, ExclusiveZone, Image, ImageCache, OverlayHandle,
+    OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, Shape, Shortcut, ShortcutError, ShortcutId, TextEdit,
+    Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, canvas_with, el,
 };
 use rune_kit::{ShortcutRecorderState, shortcut_error_message};
 
@@ -158,6 +159,9 @@ pub struct Studio {
     pub programs: Option<Vec<Program>>,
     /// A program's name as the user types it.
     pub program: TextEdit,
+    /// Icons of the programs in both lists, by the program's name.
+    pub icons: HashMap<String, Image>,
+    images: Option<ImageCache>,
     watcher: Option<Watcher>,
     front: Option<Program>,
     /// The id of the rule for the program in front.
@@ -227,6 +231,8 @@ impl Studio {
             app_recorders: Default::default(),
             programs: None,
             program: TextEdit::new(""),
+            icons: HashMap::new(),
+            images: None,
             watcher: None,
             front: None,
             in_app: None,
@@ -503,10 +509,46 @@ impl Studio {
         std::thread::spawn(move || {
             let mut found = desktop::open_programs();
             handle.update(move |s, _| {
+                s.show_icons(found.iter().filter_map(|p| Some((p.name.clone(), p.icon.clone()?))));
                 found.retain(|p| s.apps.iter().all(|rule| !p.is(&rule.program)));
                 s.programs = Some(found);
             });
         });
+    }
+
+    pub fn show_panel(&mut self, panel: Panel) {
+        self.panel = panel;
+        if panel == Panel::Apps {
+            self.find_icons();
+        }
+    }
+
+    /// Looks for the icons of the programs in the config. One that isn't open may only be found
+    /// where it was the last time, so that is remembered.
+    fn find_icons(&self) {
+        let Some(handle) = self.handle.clone().filter(|_| !self.apps.is_empty()) else { return };
+        let names: Vec<String> = self.apps.iter().map(|rule| rule.program.clone()).collect();
+        let mut paths: BTreeMap<String, String> = self.prefs.get("icons").unwrap_or_default();
+        paths.retain(|name, _| names.contains(name));
+        std::thread::spawn(move || {
+            let open = desktop::open_programs();
+            let open = names.iter().filter_map(|name| {
+                let program = open.iter().find(|p| p.is(name))?;
+                Some((name.clone(), program.icon.clone()?))
+            });
+            let found = desktop::icons_by_name(names.iter()).into_iter().chain(open);
+            paths.extend(found.filter_map(|(name, path)| Some((name, path.to_str()?.to_owned()))));
+            handle.update(move |s, _| {
+                let _ = store(&mut s.prefs, "icons", &paths);
+                s.show_icons(paths.into_iter().map(|(name, path)| (name, path.into())));
+            });
+        });
+    }
+
+    fn show_icons(&mut self, paths: impl Iterator<Item = (String, PathBuf)>) {
+        let Some(handle) = self.handle.clone() else { return };
+        let images = self.images.get_or_insert_with(|| ImageCache::new(Arc::new(move || handle.update(|_, _| {}))));
+        self.icons.extend(paths.map(|(name, path)| (name, images.app_icon(path, ui::ICON))));
     }
 
     pub fn add_app(&mut self, program: &str) {
@@ -525,6 +567,7 @@ impl Studio {
         self.unfold_app(Some(self.apps.len() - 1));
         self.sync();
         self.save();
+        self.find_icons();
     }
 
     pub fn remove_app(&mut self, index: usize) {
@@ -710,6 +753,7 @@ impl Studio {
             // Start over with the program in front.
             self.in_app = None;
             self.unfold_app(self.open_app);
+            self.find_icons();
         }
         if self.autostart != config.autostart {
             self.autostart = config.autostart;
@@ -932,7 +976,8 @@ pub fn run(command: Option<Command>) {
             }),
             ("add-app", |s| {
                 s.panel = Panel::Apps;
-                let program = |name: &str, title: &str| Program { name: name.into(), alias: None, title: title.into() };
+                let program =
+                    |name: &str, title: &str| Program { name: name.into(), title: title.into(), ..Program::default() };
                 s.programs = Some(vec![program("browser", "Start page"), program("game.exe", "My game")]);
             }),
             ("deleted", |s| s.delete()),

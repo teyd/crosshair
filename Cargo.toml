@@ -36,6 +36,8 @@ rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a3
 
 # Which program is in front, and mouse buttons.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Program icons are PNG, SVG and JPEG files here. The other systems hand out pixels.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["svg-raster"] }
 rune-x11 = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

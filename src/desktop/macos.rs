@@ -40,7 +40,7 @@ impl System {
                 let app: *mut NSRunningApplication = msg_send![workspace.as_objc_ptr(), frontmostApplication];
                 Retained::retain_raw(app)
             };
-            program(&*app?)
+            program(&*app?, false)
         })
     }
 
@@ -59,7 +59,11 @@ impl System {
                 // SAFETY: `runningApplications` holds nothing else.
                 let app = unsafe { &*std::ptr::from_ref::<AnyObject>(&app).cast::<NSRunningApplication>() };
                 // Leaves out helpers without a window.
-                if app.activation_policy() == NSApplicationActivationPolicy::Regular { program(app) } else { None }
+                if app.activation_policy() == NSApplicationActivationPolicy::Regular {
+                    program(app, true)
+                } else {
+                    None
+                }
             };
             (0..apps.count()).filter_map(app).collect()
         })
@@ -78,7 +82,7 @@ impl System {
     }
 }
 
-fn program(app: &NSRunningApplication) -> Option<Program> {
+fn program(app: &NSRunningApplication, open: bool) -> Option<Program> {
     if u32::try_from(app.process_identifier()) == Ok(std::process::id()) {
         return None;
     }
@@ -90,5 +94,7 @@ fn program(app: &NSRunningApplication) -> Option<Program> {
     let title = title.map(|t| t.to_string()).unwrap_or_default();
     let id = app.bundle_identifier().map(|id| id.to_string());
     let alias = Some(title.clone()).filter(|t| !t.is_empty());
-    Some(Program { name: id.or_else(|| alias.clone())?, alias, title })
+    let bundle = if open { app.bundle_url() } else { None };
+    let icon = bundle.and_then(|url| url.path()).map(|path| path.to_string().into());
+    Some(Program { name: id.or_else(|| alias.clone())?, alias, title, icon })
 }

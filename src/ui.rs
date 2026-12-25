@@ -2,7 +2,9 @@
 
 use std::ops::RangeInclusive;
 
-use rune::{Color, Cx, El, ScrollSpec, Shape, TextEdit, TextStyle, Tx, canvas_with, col, el, row, text, text_input};
+use rune::{
+    Color, Cx, El, ScrollSpec, Shape, SurfaceFit, TextEdit, TextStyle, Tx, canvas_with, col, el, row, text, text_input,
+};
 use rune_kit::{Button, ButtonVariant, Kit, PaletteSeed, SegmentedControl, ShortcutRecorder, Slider, Switch};
 
 use crate::app::{HOTKEYS, HotkeysFrom, Panel, Studio, Updates, hotkeys_from};
@@ -17,6 +19,9 @@ const TITLE: TextStyle = TextStyle::new(17.0, 650.0);
 const HEADING: TextStyle = TextStyle::new(13.0, 650.0);
 const BODY: TextStyle = TextStyle::new(13.0, 450.0);
 const SMALL: TextStyle = TextStyle::new(12.0, 450.0);
+
+/// Size of a program's icon.
+pub const ICON: f32 = 28.0;
 
 const BACKGROUND: u32 = 0x101312;
 const PANEL: u32 = 0x181C1A;
@@ -640,6 +645,18 @@ fn app_details(s: &Studio, k: &Kit, index: usize) -> Vec<El> {
     rows
 }
 
+/// The icon of a program, or the first letter of its name.
+fn icon(s: &Studio, program: &str, name: &str) -> El {
+    let tile = el().key("icon").size(ICON, ICON).radius(6.0);
+    match s.icons.get(program).filter(|image| image.error().is_none()) {
+        Some(image) => tile.pixels_fit(image.pixels(), SurfaceFit::Fit),
+        None => {
+            let letter = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            tile.center().fill(Color::srgb(EDGE)).child(text(letter).font(HEADING).color(Color::srgb(MUTED)))
+        }
+    }
+}
+
 /// One program in the list, which unfolds into its settings.
 fn app_card(s: &Studio, k: &Kit, index: usize) -> El {
     let rule = &s.apps[index];
@@ -660,7 +677,7 @@ fn app_card(s: &Studio, k: &Kit, index: usize) -> El {
         .center_y()
         .gap(10.0)
         .on_press(move |s: &mut Studio| s.unfold_app((!open).then_some(index)))
-        .child(preview(s, crosshair, 32.0))
+        .child(icon(s, &rule.program, &rule.name))
         .child(
             col()
                 .grow(1.0)
@@ -671,6 +688,7 @@ fn app_card(s: &Studio, k: &Kit, index: usize) -> El {
                         .then(|| text(rule.program.clone()).font(SMALL).color(Color::srgb(MUTED)).truncate()),
                 ),
         )
+        .child(preview(s, crosshair, 32.0))
         .child(text(if open { "Close" } else { "Edit" }).font(SMALL).color(Color::srgb(MUTED)));
     col()
         .key(format!("app-{}", rule.id))
@@ -689,7 +707,8 @@ fn add_app(s: &Studio, k: &Kit, programs: &[Program]) -> El {
     let rows = programs.iter().map(|p| {
         let name = p.name.clone();
         let title = if p.title.is_empty() { p.name.clone() } else { p.title.clone() };
-        col()
+        let icon = icon(s, &p.name, &title);
+        row()
             .key(format!("open-{}", p.name))
             .role("button")
             .label(format!("Add {}", p.name))
@@ -701,8 +720,16 @@ fn add_app(s: &Studio, k: &Kit, programs: &[Program]) -> El {
             .radius(8.0)
             .hover(Color::srgb(INK).alpha(0.06))
             .on_press(move |s: &mut Studio| s.add_app(&name))
-            .child(text(title).font(BODY).color(Color::srgb(INK)).truncate())
-            .child(text(p.name.clone()).font(SMALL).color(Color::srgb(MUTED)).truncate())
+            .center_y()
+            .gap(10.0)
+            .child(icon)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(text(title).font(BODY).color(Color::srgb(INK)).truncate())
+                    .child(text(p.name.clone()).font(SMALL).color(Color::srgb(MUTED)).truncate()),
+            )
     });
     let list = col()
         .key("open-programs")
@@ -792,7 +819,7 @@ fn panel(s: &Studio, k: &Kit) -> El {
         .key("panel")
         .label("Page")
         .fit()
-        .on_pick(|s: &mut Studio, i, _: &mut Tx| s.panel = Panel::ALL[i])
+        .on_pick(|s: &mut Studio, i, _: &mut Tx| s.show_panel(Panel::ALL[i]))
         .build(k);
     let sections = match s.panel {
         Panel::Crosshair => crosshair_settings(s, k),

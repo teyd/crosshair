@@ -1,6 +1,7 @@
 //! What happens outside the app's own windows: which program is in front, and whether a mouse
 //! button is held. It only asks the system, a few times a second, and never touches a program.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
@@ -9,6 +10,8 @@ use rune::Shortcut;
 
 #[cfg(target_os = "linux")]
 pub mod hyprland;
+#[cfg(target_os = "linux")]
+mod icons;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod system;
@@ -24,7 +27,7 @@ const LOOK: Duration = Duration::from_millis(250);
 /// How often to look at a mouse button that a program in front uses.
 const POLL: Duration = Duration::from_millis(8);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     /// What the config file calls it: `RustClient.exe`, a window class, or a bundle id.
     pub name: String,
@@ -32,6 +35,8 @@ pub struct Program {
     pub alias: Option<String>,
     /// The title of its window, or empty.
     pub title: String,
+    /// A file that `ImageCache::app_icon` reads its icon from. Only [`open_programs`] looks for it.
+    pub icon: Option<PathBuf>,
 }
 
 impl Program {
@@ -90,7 +95,24 @@ pub fn open_programs() -> Vec<Program> {
     programs.retain(|p| !p.name.is_empty() && !p.is("crosshair") && !p.is(crate::app::APP_ID));
     programs.sort_by_key(|p| p.name.to_lowercase());
     programs.dedup_by(|a, b| a.name == b.name);
+    #[cfg(target_os = "linux")]
+    {
+        let icons = icons::Icons::new();
+        programs.iter_mut().for_each(|p| p.icon = icons.of(p));
+    }
     programs
+}
+
+/// The icon of a program that isn't open, where the system knows it by its name alone.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn icons_by_name<'a>(names: impl Iterator<Item = &'a String>) -> Vec<(String, PathBuf)> {
+    #[cfg(target_os = "linux")]
+    {
+        let icons = icons::Icons::new();
+        names.filter_map(|name| Some((name.clone(), icons.named(name)?))).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
 }
 
 /// Gives back what the desktop holds for this app. Call it before the process ends.
@@ -166,7 +188,8 @@ mod tests {
 
     #[test]
     fn a_program_is_known_by_either_name_in_any_case() {
-        let game = Program { name: "RustClient.exe".into(), alias: Some("steam_app_252490".into()), title: "".into() };
+        let game =
+            Program { name: "RustClient.exe".into(), alias: Some("steam_app_252490".into()), ..Default::default() };
         for name in ["RustClient.exe", "rustclient", "RUSTCLIENT.EXE", " steam_app_252490"] {
             assert!(game.is(name), "{name}");
         }

@@ -30,7 +30,7 @@ pub fn program(pid: Option<u32>, class: String, title: String) -> Option<Program
     let class = Some(class).filter(|c| !c.is_empty());
     let windows = file.as_ref().is_some_and(|f| f.to_lowercase().ends_with(".exe"));
     let (name, alias) = if windows || class.is_none() { (file?, class) } else { (class?, file) };
-    Some(Program { alias: alias.filter(|a| *a != name), name, title })
+    Some(Program { alias: alias.filter(|a| *a != name), name, title, icon: None })
 }
 
 impl System {
