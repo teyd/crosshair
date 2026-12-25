@@ -9,12 +9,32 @@ description = "Open, cross-platform crosshair overlay for games."
 
 [dependencies]
 # Rune is pre-1.0: always pin one exact revision for every Rune crate.
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# Only what the app uses. The defaults add media playback, image formats, spell checking and more.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    "accessibility",
+    "cpu-boot",
+    "dbus",
+    "desktop-shell",
+    "embedded-fonts",
+    "full-runtime",
+    "json",
+    "macos-standard-menus",
+    "metal-backend",
+    "partial-damage",
+    "retained-paint",
+    "text-edit",
+    "text-full",
+    "x11",
+] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["in-app", "net", "ed25519"] }
 
 [dev-dependencies]
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["manifest-sign"] }
+
+[features]
+# Lets a debug build render scenes to an image with `--snap`.
+snap = ["rune/devtools", "rune/png"]
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -22,11 +42,33 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Full debug info made up 93% of a 1.2 GB debug program. Line numbers are enough for backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
+# Measured on Linux: 31 MB instead of 36, and a faster build. The crates that lay out and draw stay fast.
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.rune-motion]
+opt-level = 3
+
+[profile.release.package.rune-paint]
+opt-level = 3
+
+[profile.release.package.rune-layout]
+opt-level = 3
+
+[profile.release.package.rune-shape]
+opt-level = 3
+
+[profile.release.package.rune-svg]
+opt-level = 3
