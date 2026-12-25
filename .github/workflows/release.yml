@@ -1,0 +1,87 @@
+# Push a tag like v0.2.0 to publish a release. Run scripts/setup-release.sh once before the first.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # The oldest runner, so that the program also starts on older distributions.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, file: crosshair-linux-x64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, file: crosshair-windows-x64.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, file: crosshair-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, file: crosshair-macos-x64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CROSSHAIR_UPDATE_KEY: ${{ vars.CROSSHAIR_UPDATE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the version and the update key
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || { echo "::error::Cargo.toml doesn't say ${GITHUB_REF_NAME#v}"; exit 1; }
+          [[ "$CROSSHAIR_UPDATE_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Run scripts/setup-release.sh first"; exit 1; }
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Collect the program
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/release/crosshair${{ runner.os == 'Windows' && '.exe' || '' }} dist/${{ matrix.file }}
+      - name: Start it once
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: test "$(dist/${{ matrix.file }} --version | tr -d '\r')" = "crosshair ${GITHUB_REF_NAME#v}"
+      - name: Wrap it in an app
+        if: runner.os == 'macOS'
+        run: scripts/macos-app.sh dist/${{ matrix.file }} "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.file }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: scripts/signer.sh "$RUNNER_TEMP/signer"
+      - name: Sign the update manifest
+        env:
+          CROSSHAIR_SIGNING_KEY: ${{ secrets.CROSSHAIR_SIGNING_KEY }}
+          SIGNER: ${{ runner.temp }}/signer/bin/rune-update-sign
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          "$SIGNER" manifest --app crosshair --artifact desktop --channel stable \
+            --version "${GITHUB_REF_NAME#v}" --sequence "$GITHUB_RUN_NUMBER" --key-env CROSSHAIR_SIGNING_KEY \
+            --target "linux-x86_64=dist/crosshair-linux-x64@$url/crosshair-linux-x64" \
+            --target "windows-x86_64=dist/crosshair-windows-x64.exe@$url/crosshair-windows-x64.exe" \
+            --target "darwin-aarch64=dist/crosshair-macos-arm64@$url/crosshair-macos-arm64" \
+            --target "darwin-x86_64=dist/crosshair-macos-x64@$url/crosshair-macos-x64" \
+            --out dist/latest.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > ../SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Crosshair ${GITHUB_REF_NAME#v}" dist/* SHA256SUMS
