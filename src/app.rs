@@ -9,11 +9,13 @@ use rune::prefs::{FromPrefsValue, Prefs, PrefsError, ToPrefsValue};
 use rune::{
     App, AppHandle, AppSpec, Cx, Display, DisplayTarget, El, ExclusiveZone, OverlayHandle, OverlayInput,
     OverlayOptions, OverlayPlacement, OverlaySpec, Shape, Shortcut, ShortcutError, ShortcutId, TextEdit, Tray,
-    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, canvas_with,
+    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, canvas_with, el,
 };
 use rune_kit::{ShortcutRecorderState, shortcut_error_message};
 
+use crate::apps::{Aiming, Pick, Rule};
 use crate::config::{self, Config};
+use crate::desktop::{self, Event, Plan, Program, Watcher};
 use crate::model::{Crosshair, Filter, Profile, Resolution, STRETCHED};
 use crate::update::{Outcome, Updater};
 use crate::{autostart, cli, reticle, ui};
@@ -32,16 +34,33 @@ pub const HOTKEYS: [Hotkey; 2] = [
     Hotkey { id: "next", about: "Switch to the next profile", run: |s, _| s.run(Command::Next) },
 ];
 
-/// Whether the desktop itself assigns hotkeys and asks the user about them. It takes all of an
-/// app's hotkeys at once and may ask each time they change, so they're only sent at the start.
-fn desktop_assigns_hotkeys() -> bool {
-    let set = |name| std::env::var(name).unwrap_or_default();
-    cfg!(target_os = "linux")
-        && match set("XDG_SESSION_TYPE").as_str() {
+/// Who listens for the hotkeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeysFrom {
+    Rune,
+    Hyprland,
+    /// The desktop itself, which asks the user about them. It takes all of an app's hotkeys at
+    /// once and may ask each time they change, so they're only sent at the start.
+    Desktop,
+}
+
+pub fn hotkeys_from() -> HotkeysFrom {
+    #[cfg(target_os = "linux")]
+    {
+        if desktop::hyprland::takes_bindings() {
+            return HotkeysFrom::Hyprland;
+        }
+        let set = |name| std::env::var(name).unwrap_or_default();
+        let wayland = match set("XDG_SESSION_TYPE").as_str() {
             "wayland" => true,
             "x11" => false,
             _ => !set("WAYLAND_DISPLAY").is_empty(),
+        };
+        if wayland {
+            return HotkeysFrom::Desktop;
         }
+    }
+    HotkeysFrom::Rune
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,14 +95,21 @@ impl Command {
 #[derive(Clone, Copy)]
 struct Drawn {
     crosshair: Crosshair,
+    /// Draw nothing for now. This takes effect sooner than closing the window.
+    hidden: bool,
     scale: [f32; 2],
 }
 
-/// The two halves of the settings window's side panel.
+/// The pages of the settings window's side panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Crosshair,
-    App,
+    Apps,
+    Settings,
+}
+
+impl Panel {
+    pub const ALL: [Self; 3] = [Self::Crosshair, Self::Apps, Self::Settings];
 }
 
 /// What the settings window says about updates.
@@ -105,8 +131,10 @@ pub struct Studio {
     pub name: TextEdit,
     pub scene: usize,
     pub panel: Panel,
-    /// Result of the last share-code action.
-    pub notice: Option<&'static str>,
+    /// What the last action did.
+    pub notice: Option<String>,
+    /// The settings and the profile in use before the last change that can be undone.
+    before: Option<(Config, String)>,
     pub displays: Vec<Display>,
     /// Name of the display to draw on; `None` is the primary one.
     pub display: Option<String>,
@@ -116,11 +144,27 @@ pub struct Studio {
     pub recorders: [ShortcutRecorderState; 2],
     /// Why a hotkey doesn't work.
     pub hotkey_errors: [Option<String>; 2],
-    registered: [Option<ShortcutId>; 2],
+    registered: [Option<(Shortcut, ShortcutId)>; 2],
     /// The desktop has refused all hotkeys.
     pub hotkeys_refused: bool,
     /// New hotkeys work from the next start on.
     pub hotkeys_wait: bool,
+    pub only_in_apps: bool,
+    pub apps: Vec<Rule>,
+    /// The one whose settings the window shows, by position.
+    pub open_app: Option<usize>,
+    pub app_recorders: [ShortcutRecorderState; 2],
+    /// The open programs, while the user picks one to add.
+    pub programs: Option<Vec<Program>>,
+    /// A program's name as the user types it.
+    pub program: TextEdit,
+    watcher: Option<Watcher>,
+    front: Option<Program>,
+    /// The id of the rule for the program in front.
+    in_app: Option<String>,
+    /// The profile shown there, if it's not the one in use.
+    app_profile: Option<String>,
+    aiming: bool,
     pub updates: Updates,
     pub autostart: bool,
     /// Why the last change to the start at login failed.
@@ -168,6 +212,7 @@ impl Studio {
             scene: 0,
             panel: Panel::Crosshair,
             notice: None,
+            before: None,
             displays: Vec::new(),
             display: saved.display.clone(),
             recorders: saved.hotkeys.clone().map(ShortcutRecorderState::new),
@@ -176,6 +221,17 @@ impl Studio {
             registered: [None, None],
             hotkeys_refused: false,
             hotkeys_wait: false,
+            only_in_apps: saved.only_in_apps,
+            apps: saved.apps.clone(),
+            open_app: None,
+            app_recorders: Default::default(),
+            programs: None,
+            program: TextEdit::new(""),
+            watcher: None,
+            front: None,
+            in_app: None,
+            app_profile: None,
+            aiming: false,
             updates: Updates::Unsupported,
             autostart: saved.autostart,
             autostart_error: None,
@@ -235,10 +291,17 @@ impl Studio {
     }
 
     pub fn delete(&mut self) {
-        if self.profiles.len() > 1 {
-            self.profiles.remove(self.selected);
-            self.select(self.selected);
+        if self.profiles.len() < 2 {
+            return;
         }
+        let notice = format!("Deleted {}.", self.profiles[self.selected].name);
+        self.undoable(notice, |s| {
+            let id = s.profiles.remove(s.selected).id;
+            for rule in s.apps.iter_mut().filter(|rule| rule.crosshair == Pick::Profile(id.clone())) {
+                rule.crosshair = Pick::Current;
+            }
+            s.select(s.selected);
+        });
     }
 
     /// Adds the crosshair in a share code as a new profile.
@@ -246,9 +309,9 @@ impl Studio {
         match Crosshair::parse(code) {
             Some(crosshair) => {
                 self.insert("Imported".into(), crosshair);
-                self.notice = Some("Added as a new profile.");
+                self.notice = Some("Added as a new profile.".into());
             }
-            None => self.notice = Some("The clipboard doesn't hold a crosshair code."),
+            None => self.notice = Some("The clipboard doesn't hold a crosshair code.".into()),
         }
     }
 
@@ -299,6 +362,7 @@ impl Studio {
         let Some(updater) = &self.updater else { return };
         let args: &[&str] = if windowless { &["start"] } else { &[] };
         rune::release_instance();
+        desktop::release();
         self.running = None;
         match updater.launch(args) {
             Ok(()) => std::process::exit(0),
@@ -309,57 +373,211 @@ impl Studio {
         }
     }
 
-    /// Registers hotkey `i` as `keys` and releases the one it had. On an error it keeps that one.
-    fn register(&mut self, i: usize, keys: Option<&Shortcut>) -> Result<(), ShortcutError> {
-        let Some(handle) = &self.handle else { return Ok(()) };
-        if desktop_assigns_hotkeys() {
-            self.hotkeys_wait = true;
-            return Ok(());
+    /// Asks for the hotkeys that apply right now, and for news about the program in front.
+    /// Returns why a hotkey doesn't work.
+    fn sync_hotkeys(&mut self) -> [Option<ShortcutError>; 2] {
+        let rule = self.rule();
+        let wanted = rule.map_or_else(|| self.hotkeys.clone(), |rule| rule.hotkeys(&self.hotkeys));
+        let button = rule.filter(|rule| rule.aiming != Aiming::Nothing).map(|rule| rule.button);
+        let hyprland = hotkeys_from() == HotkeysFrom::Hyprland;
+        if let Some(watcher) = &self.watcher {
+            let hotkeys = if hyprland { wanted.clone() } else { [None, None] };
+            watcher.set(Plan { programs: !self.apps.is_empty(), button, hotkeys });
         }
-        let Hotkey { id, about, run } = HOTKEYS[i];
-        let new = keys.map(|keys| handle.register_shortcut_named(keys.clone(), id, about, run)).transpose()?;
-        if let Some(old) = std::mem::replace(&mut self.registered[i], new) {
-            let _ = handle.unregister_shortcut(old);
+        let mut errors = [None, None];
+        let Some(handle) = self.handle.as_ref().filter(|_| hotkeys_from() == HotkeysFrom::Rune) else { return errors };
+        // Release all that change first, because the two may have swapped their keys.
+        for (registered, wanted) in self.registered.iter_mut().zip(&wanted) {
+            if let Some((_, id)) = registered.take_if(|(keys, _)| Some(&*keys) != wanted.as_ref()) {
+                let _ = handle.unregister_shortcut(id);
+            }
         }
-        self.hotkey_errors[i] = None;
-        Ok(())
+        for (i, keys) in wanted.into_iter().enumerate() {
+            let Hotkey { id, about, run } = HOTKEYS[i];
+            self.hotkey_errors[i] = None;
+            let Some(keys) = keys.filter(|_| self.registered[i].is_none()) else { continue };
+            match handle.register_shortcut_named(keys.clone(), id, about, run) {
+                Ok(id) => self.registered[i] = Some((keys, id)),
+                Err(error) => {
+                    let message = shortcut_error_message(&error, Some(&keys));
+                    eprintln!("crosshair: {message}");
+                    self.hotkey_errors[i] = Some(message);
+                    self.recorders[i].mark_unregistered();
+                    errors[i] = Some(error);
+                }
+            }
+        }
+        errors
     }
 
-    /// Changes a hotkey from the settings window.
+    /// Changes a hotkey from the settings window. One that doesn't work isn't kept.
     pub fn set_hotkey(&mut self, i: usize, keys: Option<&Shortcut>) -> Result<(), ShortcutError> {
         if keys.is_some() && self.hotkeys[1 - i].as_ref() == keys {
             return Err(ShortcutError::Conflict);
         }
-        self.register(i, keys)?;
-        self.hotkeys[i] = keys.cloned();
+        let old = std::mem::replace(&mut self.hotkeys[i], keys.cloned());
+        if let Some(error) = self.sync_hotkeys()[i].take() {
+            self.hotkeys[i] = old;
+            self.sync_hotkeys();
+            return Err(error);
+        }
+        self.hotkeys_wait = hotkeys_from() == HotkeysFrom::Desktop;
         self.save();
         Ok(())
     }
 
-    /// Registers the hotkeys as they are in the settings.
-    fn register_hotkeys(&mut self, which: impl IntoIterator<Item = usize>) {
-        for i in which {
-            let keys = self.hotkeys[i].clone();
-            self.recorders[i] = ShortcutRecorderState::new(keys.clone());
-            if let Err(error) = self.register(i, keys.as_ref()) {
-                let message = shortcut_error_message(&error, keys.as_ref());
-                eprintln!("crosshair: {message}");
-                self.hotkey_errors[i] = Some(message);
-                self.recorders[i].mark_unregistered();
+    /// The settings for the program in front, if it has any.
+    fn rule(&self) -> Option<&Rule> {
+        self.apps.iter().find(|rule| Some(&rule.id) == self.in_app.as_ref())
+    }
+
+    /// Brings everything in line after the program in front or the settings changed.
+    fn sync(&mut self) {
+        let rule = self.front.as_ref().and_then(|front| self.apps.iter().find(|rule| front.is(&rule.program)));
+        let id = rule.map(|rule| rule.id.clone());
+        if id != self.in_app {
+            self.app_profile = rule.and_then(|rule| match &rule.crosshair {
+                Pick::Profile(id) => Some(id.clone()),
+                Pick::Current | Pick::None => None,
+            });
+            self.aiming = false;
+            self.in_app = id;
+        }
+        self.sync_hotkeys();
+        self.sync_overlay();
+    }
+
+    fn observe(&mut self, event: Event, tx: &mut Tx) {
+        match event {
+            Event::Front(front) => {
+                self.front = front;
+                self.sync();
             }
+            Event::Button(held) => {
+                let toggle = self.rule().is_some_and(|rule| rule.toggle);
+                let aiming = if toggle { self.aiming != held } else { held };
+                if aiming != self.aiming {
+                    self.aiming = aiming;
+                    self.sync_overlay();
+                }
+            }
+            Event::Hotkey(i) => (HOTKEYS[i].run)(self, tx),
         }
     }
 
-    fn adopt_hotkeys(&mut self, new: &[Option<Shortcut>; 2]) {
-        let changed: Vec<usize> = (0..new.len()).filter(|i| self.hotkeys[*i] != new[*i]).collect();
-        self.hotkeys.clone_from(new);
-        // Release them all first, because the two may have swapped their keys.
-        for i in &changed {
-            if let (Some(old), Some(handle)) = (self.registered[*i].take(), &self.handle) {
-                let _ = handle.unregister_shortcut(old);
-            }
+    /// Changes the settings of a program.
+    pub fn edit_app(&mut self, index: usize, f: impl FnOnce(&mut Rule)) {
+        f(&mut self.apps[index]);
+        self.notice = None;
+        self.sync();
+        self.save();
+    }
+
+    pub fn set_app_hotkey(&mut self, app: usize, i: usize, keys: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        if keys.is_some() && self.apps[app].hotkeys(&self.hotkeys)[1 - i].as_ref() == keys {
+            return Err(ShortcutError::Conflict);
         }
-        self.register_hotkeys(changed);
+        self.edit_app(app, |rule| rule.hotkeys[i] = Some(keys.cloned()));
+        Ok(())
+    }
+
+    /// Gives a program its own hotkeys, which start out as the ones that apply everywhere.
+    pub fn set_own_hotkeys(&mut self, app: usize, own: bool) {
+        let everywhere = self.hotkeys.clone();
+        self.edit_app(app, |rule| rule.hotkeys = if own { everywhere.map(Some) } else { [None, None] });
+        self.unfold_app(Some(app));
+    }
+
+    /// Shows the settings of a program in the window.
+    pub fn unfold_app(&mut self, index: Option<usize>) {
+        self.open_app = index.filter(|i| *i < self.apps.len());
+        if let Some(rule) = self.open_app.map(|i| &self.apps[i]) {
+            self.app_recorders = rule.hotkeys(&self.hotkeys).map(ShortcutRecorderState::new);
+        }
+    }
+
+    /// Lists the open programs to pick one from.
+    pub fn find_programs(&mut self) {
+        self.programs = Some(Vec::new());
+        let Some(handle) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let mut found = desktop::open_programs();
+            handle.update(move |s, _| {
+                found.retain(|p| s.apps.iter().all(|rule| !p.is(&rule.program)));
+                s.programs = Some(found);
+            });
+        });
+    }
+
+    pub fn add_app(&mut self, program: &str) {
+        let program = program.trim();
+        if program.is_empty() {
+            return;
+        }
+        self.programs = None;
+        self.program = TextEdit::new("");
+        self.notice = None;
+        if let Some(i) = self.apps.iter().position(|rule| rule.program.eq_ignore_ascii_case(program)) {
+            return self.unfold_app(Some(i));
+        }
+        let name = program.strip_suffix(".exe").unwrap_or(program);
+        self.apps.push(Rule::new(config::new_id(name, &self.apps), name.into(), program.into()));
+        self.unfold_app(Some(self.apps.len() - 1));
+        self.sync();
+        self.save();
+    }
+
+    pub fn remove_app(&mut self, index: usize) {
+        let notice = format!("Removed {}.", self.apps[index].name);
+        self.undoable(notice, |s| {
+            s.apps.remove(index);
+            s.unfold_app(None);
+        });
+    }
+
+    pub fn set_only_in_apps(&mut self, only: bool) {
+        self.only_in_apps = only;
+        self.sync();
+        self.save();
+    }
+
+    /// Makes a change that [`Self::undo`] takes back.
+    fn undoable(&mut self, notice: String, change: impl FnOnce(&mut Self)) {
+        let before = (self.config(), self.profiles[self.selected].id.clone());
+        self.notice = None;
+        change(self);
+        self.sync();
+        self.save();
+        if self.config_error.is_none() {
+            self.notice = Some(notice);
+            self.before = Some(before);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.before.is_some()
+    }
+
+    pub fn undo(&mut self) {
+        let Some((config, selected)) = self.before.take() else { return };
+        self.apply(&config);
+        self.select(self.profiles.iter().position(|p| p.id == selected).unwrap_or(0));
+        self.notice = Some("Undone.".into());
+    }
+
+    /// The whole config, to paste elsewhere.
+    pub fn config_text(&self) -> String {
+        let saved = self.config_path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+        saved.or_else(|| config::fresh(&self.config()).ok()).unwrap_or_default()
+    }
+
+    /// Takes over a config, or a part of one, from the clipboard.
+    pub fn paste_config(&mut self, text: &str) {
+        match self.config().merged(text) {
+            Ok(config) if config == self.config() => self.notice = Some("Everything in it is already set.".into()),
+            Ok(config) => self.undoable("Config applied.".into(), |s| s.apply(&config)),
+            Err(problem) => self.notice = Some(format!("The clipboard doesn't hold a config: {problem}")),
+        }
     }
 
     fn sync_tray(&self) {
@@ -376,9 +594,20 @@ impl Studio {
             Command::Toggle => self.set_visible(!self.visible),
             Command::Show => self.set_visible(true),
             Command::Hide => self.set_visible(false),
-            Command::Next => self.select((self.selected + 1) % self.profiles.len()),
+            Command::Next => {
+                let after = |id: &str| self.profiles.iter().position(|p| p.id == id).map_or(0, |i| i + 1);
+                match &self.app_profile {
+                    // Only until the program is left.
+                    Some(id) => {
+                        self.app_profile = Some(self.profiles[after(id) % self.profiles.len()].id.clone());
+                        self.sync_overlay();
+                    }
+                    None => self.select((self.selected + 1) % self.profiles.len()),
+                }
+            }
             Command::Use(id) => {
                 if let Some(index) = self.profiles.iter().position(|p| p.id == id) {
+                    self.app_profile = self.app_profile.take().map(|_| id);
                     self.select(index);
                 }
             }
@@ -392,19 +621,34 @@ impl Studio {
         chosen.or_else(|| self.displays.iter().find(|d| d.primary)).or_else(|| self.displays.first())
     }
 
+    /// The crosshair for the program in front, if any.
+    fn shown(&self) -> Option<Crosshair> {
+        let rule = self.rule();
+        let nowhere = rule.map_or(self.only_in_apps, |rule| rule.crosshair == Pick::None);
+        if !self.visible || nowhere {
+            return None;
+        }
+        let own = self.profiles.iter().find(|p| Some(&p.id) == self.app_profile.as_ref());
+        Some(own.map_or(*self.crosshair(), |own| own.crosshair))
+    }
+
     /// Brings the overlay window in line with the state.
     fn sync_overlay(&self) {
         let Some(overlay) = &self.overlay else { return };
-        if !self.visible {
+        let Some(crosshair) = self.shown() else {
             overlay.hide();
             return;
-        }
+        };
         let Some(display) = self.target() else { return };
-        let crosshair = *self.crosshair();
+        let hidden = self.rule().is_some_and(|rule| match rule.aiming {
+            Aiming::Nothing => false,
+            Aiming::Hide => self.aiming,
+            Aiming::Show => !self.aiming,
+        });
         let [x, y, width, height] = reticle::window_rect(&crosshair, display.size, display.scale);
         overlay.set_display(display.id.clone().map_or(DisplayTarget::Primary, DisplayTarget::Id));
         overlay.set_placement(Some(OverlayPlacement::Rect { x, y, width, height }));
-        let drawn = Drawn { crosshair, scale: crosshair.scale(display.size) };
+        let drawn = Drawn { crosshair, hidden, scale: crosshair.scale(display.size) };
         overlay.update(move |d, _| *d = drawn);
         overlay.show();
     }
@@ -422,7 +666,9 @@ impl Studio {
             auto_update: self.auto_update(),
             display: self.display.clone(),
             hotkeys: self.hotkeys.clone(),
+            only_in_apps: self.only_in_apps,
             profiles: self.profiles.clone(),
+            apps: self.apps.clone(),
         }
     }
 
@@ -436,34 +682,51 @@ impl Studio {
         }
         let config = self.config();
         let Some(path) = self.config_path.as_ref().filter(|_| config != self.saved) else { return };
-        match config::save(path, &self.saved, &config) {
+        let path = path.clone();
+        self.before = None;
+        match config::save(&path, &self.saved, &config) {
             Ok(written) => self.adopt(written),
             Err(problem) => {
                 eprintln!("crosshair: can't save {}: {problem}", path.display());
                 self.config_error = Some(problem.to_string());
-                self.notice = Some("Not saved. See the App tab.");
+                self.notice = Some("Not saved. See the Settings tab.".into());
             }
         }
+    }
+
+    fn apply(&mut self, config: &Config) {
+        let id = &self.profiles[self.selected].id;
+        self.selected = config.profiles.iter().position(|p| p.id == *id).unwrap_or(0);
+        self.profiles.clone_from(&config.profiles);
+        self.display.clone_from(&config.display);
+        if self.hotkeys != config.hotkeys {
+            self.hotkeys.clone_from(&config.hotkeys);
+            self.recorders = self.hotkeys.clone().map(ShortcutRecorderState::new);
+            self.hotkeys_wait = hotkeys_from() == HotkeysFrom::Desktop;
+        }
+        self.only_in_apps = config.only_in_apps;
+        if self.apps != config.apps {
+            self.apps.clone_from(&config.apps);
+            // Start over with the program in front.
+            self.in_app = None;
+            self.unfold_app(self.open_app);
+        }
+        if self.autostart != config.autostart {
+            self.autostart = config.autostart;
+            self.register_autostart(autostart_task(config.autostart));
+        }
+        self.auto_update.store(config.auto_update, Ordering::Relaxed);
+        if self.name.text != self.profiles[self.selected].name {
+            self.name = TextEdit::new(&self.profiles[self.selected].name);
+        }
+        self.sync();
     }
 
     /// Takes over settings that were just read from or written to the config file.
     fn adopt(&mut self, config: Config) {
         self.config_error = None;
         if config != self.config() {
-            let id = &self.profiles[self.selected].id;
-            self.selected = config.profiles.iter().position(|p| p.id == *id).unwrap_or(0);
-            self.profiles.clone_from(&config.profiles);
-            self.display.clone_from(&config.display);
-            self.adopt_hotkeys(&config.hotkeys);
-            if self.autostart != config.autostart {
-                self.autostart = config.autostart;
-                self.register_autostart(autostart_task(config.autostart));
-            }
-            self.auto_update.store(config.auto_update, Ordering::Relaxed);
-            if self.name.text != self.profiles[self.selected].name {
-                self.name = TextEdit::new(&self.profiles[self.selected].name);
-            }
-            self.sync_overlay();
+            self.apply(&config);
         }
         self.saved = config;
     }
@@ -537,6 +800,7 @@ fn store<T: ToPrefsValue + FromPrefsValue + PartialEq>(
 /// `Tx::quit` won't do: when Rune's loop ends, it starts the app again for each recent launch
 /// that no window has shown. With only the overlay up, that is every `crosshair toggle`.
 fn quit() -> ! {
+    desktop::release();
     rune::release_instance();
     std::process::exit(0)
 }
@@ -579,7 +843,10 @@ fn check_regularly(updater: Arc<Updater>, handle: AppHandle<Studio>, allowed: Ar
     });
 }
 fn overlay_view(drawn: &Drawn, _: &mut Cx<Drawn>) -> El {
-    let Drawn { crosshair: c, scale } = *drawn;
+    let Drawn { crosshair: c, scale, hidden } = *drawn;
+    if hidden {
+        return el();
+    }
     canvas_with(move |[w, h], density| reticle::draw(Shape::new(), &c, scale, [w / 2.0, h / 2.0], 1.0 / density))
         .w_full()
         .h_full()
@@ -648,15 +915,33 @@ pub fn run(command: Option<Command>) {
             ("pixelated", |s| enlarged_dot(s, Filter::Pixelated)),
             ("soft", |s| enlarged_dot(s, Filter::Soft)),
             ("updated", |s| {
-                s.panel = Panel::App;
+                s.panel = Panel::Settings;
                 s.updates = Updates::Found(Outcome::Installed("1.0.0".into()));
             }),
+            ("apps", |s| {
+                s.panel = Panel::Apps;
+                for (program, pick) in [("game.exe", "dot"), ("shooter", "no-gap")] {
+                    s.add_app(program);
+                    let i = s.apps.len() - 1;
+                    s.edit_app(i, |rule| {
+                        rule.crosshair = Pick::Profile(pick.into());
+                        rule.aiming = Aiming::Hide;
+                    });
+                }
+                s.unfold_app(Some(0));
+            }),
+            ("add-app", |s| {
+                s.panel = Panel::Apps;
+                let program = |name: &str, title: &str| Program { name: name.into(), alias: None, title: title.into() };
+                s.programs = Some(vec![program("browser", "Start page"), program("game.exe", "My game")]);
+            }),
+            ("deleted", |s| s.delete()),
             ("no-hotkeys", |s| {
-                s.panel = Panel::App;
+                s.panel = Panel::Settings;
                 s.hotkeys_refused = true;
             }),
             ("mistake", |s| {
-                s.panel = Panel::App;
+                s.panel = Panel::Settings;
                 s.config_path = Some("~/.config/crosshair/config.toml".into());
                 s.config_error = Some("line 11: length must be a whole number from 0 to 30".into());
             }),
@@ -675,7 +960,7 @@ pub fn run(command: Option<Command>) {
         )
     };
     let mut app = App::new(spec).keep_running();
-    if !headless && desktop_assigns_hotkeys() {
+    if !headless && hotkeys_from() == HotkeysFrom::Desktop {
         let config = config::path().and_then(|path| config::load(&path).ok()?).unwrap_or_default();
         for (Hotkey { id, about, run }, keys) in HOTKEYS.into_iter().zip(config.hotkeys) {
             if let Some(keys) = keys {
@@ -710,10 +995,11 @@ pub fn run(command: Option<Command>) {
                 .options(options)
                 // Bars reserve space at the screen edges; the centre must ignore them.
                 .exclusive_zone(ExclusiveZone::Ignore),
-            Drawn { crosshair: Crosshair::default(), scale: [1.0, 1.0] },
+            Drawn { crosshair: Crosshair::default(), scale: [1.0, 1.0], hidden: false },
         );
         let updater = Updater::official().map(Arc::new);
         let watcher = handle.clone();
+        let observer = handle.clone();
         let tray = start_tray(handle.clone());
         handle.update(move |s, _| {
             s.running = cli::mark_running();
@@ -724,9 +1010,11 @@ pub fn run(command: Option<Command>) {
             if s.autostart {
                 s.register_autostart(autostart::restore);
             }
-            if !desktop_assigns_hotkeys() {
-                s.register_hotkeys(0..HOTKEYS.len());
-            }
+            let events = observer.clone();
+            s.watcher = Some(Watcher::start(Arc::new(move |event| {
+                events.update(move |s, tx| s.observe(event, tx));
+            })));
+            s.sync();
             if let Some(updater) = updater {
                 s.updater = Some(updater.clone());
                 s.updates = Updates::Idle;

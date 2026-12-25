@@ -24,6 +24,10 @@
       "type": "string",
       "description": "Keys that switch to the next profile"
     },
+    "only_in_apps": {
+      "type": "boolean",
+      "description": "Show the crosshair only while a program under apps is in front"
+    },
     "profiles": {
       "type": "object",
       "description": "The crosshairs, each under an id of letters, digits, - and _",
@@ -110,6 +114,66 @@
                 "soft"
               ],
               "description": "With a resolution: how the crosshair is enlarged"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "apps": {
+      "type": "object",
+      "description": "What changes while a program is in front, each under an id like the crosshairs",
+      "patternProperties": {
+        "^[A-Za-z0-9_-]+$": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Name shown in the settings window"
+            },
+            "program": {
+              "type": "string",
+              "description": "The program's file, window class or bundle id; `crosshair programs` lists the open ones"
+            },
+            "crosshair": {
+              "type": "string",
+              "description": "The profile to show in this program"
+            },
+            "while_aiming": {
+              "type": "string",
+              "enum": [
+                "nothing",
+                "hide",
+                "show"
+              ],
+              "description": "Hide the crosshair while aiming, or show it only then"
+            },
+            "aim_button": {
+              "type": "string",
+              "enum": [
+                "right",
+                "middle",
+                "back",
+                "forward"
+              ],
+              "description": "The mouse button that aims"
+            },
+            "aim_mode": {
+              "type": "string",
+              "enum": [
+                "hold",
+                "toggle"
+              ],
+              "description": "Whether the program aims while the button is held, or from one press to the next"
+            },
+            "toggle_hotkey": {
+              "type": "string",
+              "description": "Keys that show or hide the crosshair in this program"
+            },
+            "next_hotkey": {
+              "type": "string",
+              "description": "Keys that switch to the next profile in this program"
             }
           }
         }

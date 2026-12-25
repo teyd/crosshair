@@ -2,11 +2,13 @@
 
 use std::ops::RangeInclusive;
 
-use rune::{Color, Cx, El, ScrollSpec, Shape, TextStyle, Tx, canvas_with, col, el, row, text, text_input};
+use rune::{Color, Cx, El, ScrollSpec, Shape, TextEdit, TextStyle, Tx, canvas_with, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit, PaletteSeed, SegmentedControl, ShortcutRecorder, Slider, Switch};
 
-use crate::app::{HOTKEYS, Panel, Studio, Updates};
+use crate::app::{HOTKEYS, HotkeysFrom, Panel, Studio, Updates, hotkeys_from};
+use crate::apps::{Aiming, Pick};
 use crate::config::keys;
+use crate::desktop::{Button as MouseButton, Program};
 use crate::model::{self, Crosshair, FULL_HD, Filter, Resolution, STRETCHED};
 use crate::reticle;
 use crate::update::{CHANGELOG, DOWNLOAD_PAGE, Outcome, VERSION};
@@ -85,7 +87,11 @@ fn header(s: &Studio, k: &Kit) -> El {
         let hints = s.hotkeys.iter().zip(["toggles", "switches profile"]);
         hints.filter_map(|(h, what)| Some(format!("{} {what}", keys(Some(h.as_ref()?))))).collect::<Vec<_>>().join(", ")
     };
-    let state = if s.visible { "On screen" } else { "Hidden" };
+    let state = match (s.visible, s.only_in_apps) {
+        (false, _) => "Hidden",
+        (true, true) => "On in your apps",
+        (true, false) => "On screen",
+    };
     row()
         .key("header")
         .w_full()
@@ -179,39 +185,46 @@ fn stage(s: &Studio, k: &Kit) -> El {
         )
 }
 
+/// A small drawing of a crosshair, or an empty space.
+fn preview(s: &Studio, crosshair: Option<Crosshair>, size: f32) -> El {
+    let Some(c) = crosshair else { return el().size(size, size) };
+    let pixels = s.scale(&c);
+    let [rx, ry] = reticle::reach(&c, pixels);
+    let zoom = (size * 0.46 / rx.max(ry) as f32).min(2.0);
+    canvas_with(move |[w, h], _| reticle::draw(Shape::new(), &c, pixels, [w / 2.0, h / 2.0], zoom)).size(size, size)
+}
+
+/// One crosshair to choose among others.
+fn tile(s: &Studio, key: String, name: &str, crosshair: Option<Crosshair>, on: bool, width: f32) -> El {
+    col()
+        .key(key)
+        .role("radio")
+        .label(name)
+        .checked(on)
+        .focusable(true)
+        .w(width)
+        .center_y()
+        .gap(4.0)
+        .py(8.0)
+        .px(4.0)
+        .radius(10.0)
+        .fill(Color::srgb(PANEL))
+        .hover(Color::srgb(INK).alpha(0.05))
+        .border(if on { 2.0 } else { 1.0 }, if on { Color::srgb(INK) } else { Color::srgb(EDGE) })
+        .child(preview(s, crosshair, width - 40.0 + 12.0 * f32::from(u8::from(width < 80.0))))
+        .child(
+            text(name.to_owned())
+                .font(SMALL)
+                .color(if on { Color::srgb(INK) } else { Color::srgb(MUTED) })
+                .max_w(width - 8.0)
+                .truncate(),
+        )
+}
+
 fn profiles(s: &Studio, k: &Kit) -> El {
     let tiles = s.profiles.iter().enumerate().map(|(i, p)| {
-        let (c, on) = (p.crosshair, i == s.selected);
-        let pixels = s.scale(&c);
-        let [rx, ry] = reticle::reach(&c, pixels);
-        let zoom = (24.0 / rx.max(ry) as f32).min(2.0);
-        col()
-            .key(format!("profile-{i}"))
-            .role("radio")
-            .label(p.name.clone())
-            .checked(on)
-            .focusable(true)
-            .w(92.0)
-            .center_y()
-            .gap(4.0)
-            .py(8.0)
-            .px(6.0)
-            .radius(10.0)
-            .fill(Color::srgb(PANEL))
-            .hover(Color::srgb(INK).alpha(0.05))
-            .border(if on { 2.0 } else { 1.0 }, if on { Color::srgb(INK) } else { Color::srgb(EDGE) })
+        tile(s, format!("profile-{i}"), &p.name, Some(p.crosshair), i == s.selected, 92.0)
             .on_press(move |s: &mut Studio| s.select(i))
-            .child(
-                canvas_with(move |[w, h], _| reticle::draw(Shape::new(), &c, pixels, [w / 2.0, h / 2.0], zoom))
-                    .size(52.0, 52.0),
-            )
-            .child(
-                text(p.name.clone())
-                    .font(SMALL)
-                    .color(if on { Color::srgb(INK) } else { Color::srgb(MUTED) })
-                    .max_w(80.0)
-                    .truncate(),
-            )
     });
     let action = |label: &str| Button::new(label).variant(ButtonVariant::Neutral);
     col()
@@ -233,7 +246,7 @@ fn profiles(s: &Studio, k: &Kit) -> El {
                     action("Copy code")
                         .on_press(|s: &mut Studio, tx: &mut Tx| {
                             tx.copy(s.crosshair().code());
-                            s.notice = Some("Code copied.");
+                            s.notice = Some("Code copied.".into());
                         })
                         .build(k),
                 )
@@ -246,7 +259,11 @@ fn profiles(s: &Studio, k: &Kit) -> El {
                         })
                         .build(k),
                 )
-                .child(text(s.notice.unwrap_or_default()).role("status").font(SMALL).color(Color::srgb(MUTED))),
+                .child({
+                    let notice = s.notice.clone().unwrap_or_default();
+                    text(notice).role("status").font(SMALL).color(Color::srgb(MUTED)).min_w(0.0).truncate()
+                })
+                .children(s.can_undo().then(|| action("Undo").on_press(|s: &mut Studio| s.undo()).build(k))),
         )
 }
 
@@ -367,7 +384,7 @@ fn updates(s: &Studio, k: &Kit) -> El {
             button("Open download page")
                 .on_press(|s: &mut Studio, tx: &mut Tx| {
                     if tx.open_url(DOWNLOAD_PAGE).is_err() {
-                        s.notice = Some("Couldn't open the download page.");
+                        s.notice = Some("Couldn't open the download page.".into());
                     }
                 })
                 .build(k),
@@ -390,6 +407,7 @@ fn updates(s: &Studio, k: &Kit) -> El {
     let status =
         (!status.is_empty()).then(|| text(status).role("status").font(SMALL).color(Color::srgb(MUTED)).w_full());
     let version = text(format!("Version {VERSION}")).font(BODY).color(Color::srgb(INK));
+    let action = action.map(|action| row().key("update-action").child(action));
     section("Updates", [Some(version), status, toggle, action].into_iter().flatten())
 }
 fn swatches(c: &Crosshair) -> El {
@@ -409,31 +427,29 @@ fn swatches(c: &Crosshair) -> El {
     }))
 }
 
+/// A text field without its frame.
+fn input(edit: &TextEdit, label: &'static str, field: fn(&mut Studio) -> &mut TextEdit) -> El {
+    text_input(edit, BODY).key(label).label(label).color(Color::srgb(INK)).w_full().single_line().on_edit(field)
+}
+
+fn framed(input: El) -> El {
+    el().w_full()
+        .h(34.0)
+        .px(10.0)
+        .center_y()
+        .radius(8.0)
+        .fill(Color::srgb(BACKGROUND))
+        .border(1.0, Color::srgb(EDGE))
+        .focus_within_ring(2.0, 0.0, Color::srgb(MUTED))
+        .child(input)
+}
+
 /// Settings of the selected profile.
 fn crosshair_settings(s: &Studio, k: &Kit) -> Vec<El> {
     let c = s.crosshair();
     let channel = |shift: u32| ((c.color >> shift) & 0xFF) as i32;
     vec![
-        section(
-            "Name",
-            [el()
-                .key("name-field")
-                .w_full()
-                .h(34.0)
-                .px(10.0)
-                .center_y()
-                .radius(8.0)
-                .fill(Color::srgb(BACKGROUND))
-                .border(1.0, Color::srgb(EDGE))
-                .focus_within_ring(2.0, 0.0, Color::srgb(MUTED))
-                .child(
-                    text_input(&s.name, BODY)
-                        .key("name")
-                        .label("Profile name")
-                        .color(Color::srgb(INK))
-                        .on_edit(|s: &mut Studio| &mut s.name),
-                )],
-        ),
+        section("Name", [framed(input(&s.name, "Profile name", |s: &mut Studio| &mut s.name))]),
         resolution(c, k),
         section(
             "Colour",
@@ -489,7 +505,7 @@ fn hotkeys(s: &Studio, k: &Kit) -> El {
     let rows = HOTKEYS.iter().enumerate().map(|(i, hotkey)| {
         let recorder = ShortcutRecorder::new(hotkey.about, &s.recorders[i], move |s: &mut Studio| &mut s.recorders[i])
             .label(hotkey.about)
-            .width(292.0)
+            .width(312.0)
             .on_change(move |s: &mut Studio, keys, _| s.set_hotkey(i, keys))
             .build(k);
         let error = s.hotkey_errors[i].as_ref().map(|error| note(error.as_str(), INK).role("alert"));
@@ -510,16 +526,240 @@ fn startup(s: &Studio, k: &Kit) -> El {
 fn whats_new() -> El {
     let lines = CHANGELOG.lines().filter(|line| !line.is_empty()).map(|line| match line.strip_prefix("### ") {
         Some(title) => text(title).font(BODY).color(Color::srgb(INK)),
-        None => note(line.replacen("- ", "• ", 1).replace('`', ""), MUTED),
+        None => note(line.replacen("- ", "• ", 1).replace(['`', '*'], ""), MUTED),
     });
     section("What's new", lines)
 }
 
-/// Where the settings are, and what is wrong with them.
-fn config_file(s: &Studio) -> Option<El> {
-    let path = note(s.config_path()?.display().to_string(), MUTED);
+/// Where the settings are, what is wrong with them, and a way to take them elsewhere.
+fn config_file(s: &Studio, k: &Kit) -> El {
+    let path = s.config_path().map(|path| note(path.display().to_string(), MUTED));
     let error = s.config_error.as_ref().map(|error| note(format!("Mistake in the file, {error}"), INK).role("alert"));
-    Some(section("Config file", [Some(path), error].into_iter().flatten()))
+    let button = |label: &str| Button::new(label).variant(ButtonVariant::Neutral);
+    let actions = row()
+        .key("config-actions")
+        .gap(8.0)
+        .child(
+            button("Copy config")
+                .on_press(|s: &mut Studio, tx: &mut Tx| {
+                    tx.copy(s.config_text());
+                    s.notice = Some("Config copied.".into());
+                })
+                .build(k),
+        )
+        .child(
+            button("Paste config")
+                .on_press(|_: &mut Studio, tx: &mut Tx| {
+                    tx.read_clipboard(|s: &mut Studio, content, _| s.paste_config(content.text()));
+                })
+                .build(k),
+        );
+    let help = "Pasting takes a whole config or a part of one, and keeps everything it doesn't mention.";
+    let help = note(s.notice.as_deref().unwrap_or(help), MUTED);
+    section("Config file", [path, error, Some(actions), Some(help)].into_iter().flatten())
+}
+
+/// A row of choices with a small heading.
+fn choice(
+    k: &Kit,
+    label: &'static str,
+    names: &[&str],
+    picked: usize,
+    pick: impl Fn(&mut Studio, usize) + Clone + 'static,
+) -> El {
+    let control = SegmentedControl::new(names, Some(picked))
+        .key(label)
+        .label(label)
+        .fit()
+        .on_pick(move |s: &mut Studio, i, _: &mut Tx| pick(s, i))
+        .build(k);
+    labelled(label, control)
+}
+
+fn labelled(label: &'static str, control: El) -> El {
+    col()
+        .key(format!("{label}-row"))
+        .w_full()
+        .gap(6.0)
+        .child(text(label).font(SMALL).color(Color::srgb(MUTED)))
+        .child(control)
+}
+
+/// The settings of the program at `index`.
+fn app_details(s: &Studio, k: &Kit, index: usize) -> Vec<El> {
+    let rule = &s.apps[index];
+    let small = |key: String, name: &str, crosshair: Option<Crosshair>, pick: Pick| {
+        let on = rule.crosshair == pick;
+        tile(s, key, name, crosshair, on, 62.0)
+            .on_press(move |s: &mut Studio| s.edit_app(index, |rule| rule.crosshair = pick.clone()))
+    };
+    let tiles = [
+        small("pick-current".into(), "As usual", Some(*s.crosshair()), Pick::Current),
+        small("pick-none".into(), "None", None, Pick::None),
+    ];
+    let profiles = s
+        .profiles
+        .iter()
+        .map(|p| small(format!("pick-profile-{}", p.id), &p.name, Some(p.crosshair), Pick::Profile(p.id.clone())));
+    let picker = row().key("crosshair-picker").w_full().flex_wrap().gap(6.0).children(tiles).children(profiles);
+    let mut rows = vec![
+        labelled("Crosshair", picker),
+        choice(k, "While aiming", &["No change", "Hide", "Only then"], rule.aiming as usize, move |s, i| {
+            s.edit_app(index, |rule| rule.aiming = Aiming::ALL[i]);
+        }),
+    ];
+    if rule.aiming != Aiming::Nothing {
+        rows.push(choice(k, "Aim with", &["Right", "Middle", "M4", "M5"], rule.button as usize, move |s, i| {
+            s.edit_app(index, |rule| rule.button = MouseButton::ALL[i]);
+        }));
+        rows.push(choice(k, "Aiming lasts", &["While held", "Until next press"], rule.toggle.into(), move |s, i| {
+            s.edit_app(index, |rule| rule.toggle = i == 1);
+        }));
+    }
+    if s.hotkeys_refused || hotkeys_from() == HotkeysFrom::Desktop {
+        rows.push(note("Your desktop assigns hotkeys itself, so they are the same in every program.", MUTED));
+    } else {
+        let own = rule.hotkeys.iter().any(Option::is_some);
+        let switch =
+            Switch::new(own).key("own-hotkeys").on_toggle(move |s: &mut Studio| s.set_own_hotkeys(index, !own));
+        rows.push(toggle_row("Own hotkeys", switch, k));
+        rows.extend(HOTKEYS.iter().enumerate().filter(|_| own).map(|(i, hotkey)| {
+            let recorder =
+                ShortcutRecorder::new(format!("app-{}", hotkey.about), &s.app_recorders[i], move |s: &mut Studio| {
+                    &mut s.app_recorders[i]
+                })
+                .label(hotkey.about)
+                .width(288.0)
+                .on_change(move |s: &mut Studio, keys, _| s.set_app_hotkey(index, i, keys))
+                .build(k);
+            labelled(hotkey.about, recorder)
+        }));
+    }
+    let remove = Button::new("Remove").variant(ButtonVariant::Neutral);
+    rows.push(row().key("remove").child(remove.on_press(move |s: &mut Studio| s.remove_app(index)).build(k)));
+    rows
+}
+
+/// One program in the list, which unfolds into its settings.
+fn app_card(s: &Studio, k: &Kit, index: usize) -> El {
+    let rule = &s.apps[index];
+    let open = s.open_app == Some(index);
+    let crosshair = match &rule.crosshair {
+        Pick::Current => Some(*s.crosshair()),
+        Pick::None => None,
+        Pick::Profile(id) => s.profiles.iter().find(|p| p.id == *id).map(|p| p.crosshair),
+    };
+    let head = row()
+        .key("head")
+        .role("button")
+        .label(rule.name.clone())
+        .expanded(open)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, Color::srgb(INK))
+        .w_full()
+        .center_y()
+        .gap(10.0)
+        .on_press(move |s: &mut Studio| s.unfold_app((!open).then_some(index)))
+        .child(preview(s, crosshair, 32.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(rule.name.clone()).font(BODY).color(Color::srgb(INK)).truncate())
+                .children(
+                    (rule.program != rule.name)
+                        .then(|| text(rule.program.clone()).font(SMALL).color(Color::srgb(MUTED)).truncate()),
+                ),
+        )
+        .child(text(if open { "Close" } else { "Edit" }).font(SMALL).color(Color::srgb(MUTED)));
+    col()
+        .key(format!("app-{}", rule.id))
+        .w_full()
+        .padding(12.0)
+        .gap(14.0)
+        .radius(10.0)
+        .fill(Color::srgb(BACKGROUND))
+        .border(1.0, Color::srgb(EDGE))
+        .child(head)
+        .children(if open { app_details(s, k, index) } else { Vec::new() })
+}
+
+/// The open programs to pick from, and a field for one that isn't open.
+fn add_app(s: &Studio, k: &Kit, programs: &[Program]) -> El {
+    let rows = programs.iter().map(|p| {
+        let name = p.name.clone();
+        let title = if p.title.is_empty() { p.name.clone() } else { p.title.clone() };
+        col()
+            .key(format!("open-{}", p.name))
+            .role("button")
+            .label(format!("Add {}", p.name))
+            .focusable(true)
+            .focus_ring(2.0, -2.0, Color::srgb(INK))
+            .w_full()
+            .px(10.0)
+            .py(6.0)
+            .radius(8.0)
+            .hover(Color::srgb(INK).alpha(0.06))
+            .on_press(move |s: &mut Studio| s.add_app(&name))
+            .child(text(title).font(BODY).color(Color::srgb(INK)).truncate())
+            .child(text(p.name.clone()).font(SMALL).color(Color::srgb(MUTED)).truncate())
+    });
+    let list = col()
+        .key("open-programs")
+        .w_full()
+        .max_h(260.0)
+        .scroll(ScrollSpec::default())
+        .radius(10.0)
+        .fill(Color::srgb(BACKGROUND))
+        .border(1.0, Color::srgb(EDGE))
+        .padding(4.0)
+        .children(rows);
+    let field = input(&s.program, "Program", |s: &mut Studio| &mut s.program)
+        .placeholder("Or type it, such as game.exe", Color::srgb(MUTED))
+        .on_submit(|s: &mut Studio, _: &mut Tx| {
+            let name = s.program.text.to_string();
+            s.add_app(&name);
+        });
+    let button = |label: &str| Button::new(label).variant(ButtonVariant::Neutral);
+    let actions = row()
+        .key("add-actions")
+        .gap(8.0)
+        .child(
+            button("Add")
+                .on_press(|s: &mut Studio| {
+                    let name = s.program.text.to_string();
+                    s.add_app(&name);
+                })
+                .build(k),
+        )
+        .child(button("Look again").on_press(|s: &mut Studio| s.find_programs()).build(k))
+        .child(button("Cancel").on_press(|s: &mut Studio| s.programs = None).build(k));
+    let list = if programs.is_empty() { note("No other open programs found.", MUTED) } else { list };
+    section("Pick an open program", [list, framed(field), actions])
+}
+
+/// What the crosshair does in certain programs.
+fn apps(s: &Studio, k: &Kit) -> Vec<El> {
+    let only = s.only_in_apps;
+    let mut list = Vec::new();
+    if s.apps.is_empty() && s.programs.is_none() {
+        list.push(note("Give a game its own crosshair and hotkeys, or hide the crosshair there while you aim.", MUTED));
+    }
+    list.extend((0..s.apps.len()).map(|i| app_card(s, k, i)));
+    if s.programs.is_none() {
+        let add = Button::new("Add a program").variant(ButtonVariant::Neutral);
+        list.push(row().key("add").child(add.on_press(|s: &mut Studio| s.find_programs()).build(k)));
+    }
+    let mut sections = Vec::new();
+    if !list.is_empty() {
+        sections.push(section("Apps", list));
+    }
+    sections.extend(s.programs.as_ref().map(|programs| add_app(s, k, programs)));
+    if !s.apps.is_empty() || only {
+        let switch = Switch::new(only).key("only-in-apps").on_toggle(move |s: &mut Studio| s.set_only_in_apps(!only));
+        sections.push(section("Everywhere else", [toggle_row("Show the crosshair only in these apps", switch, k)]));
+    }
+    sections
 }
 
 /// Settings that apply whichever profile is selected.
@@ -542,25 +782,26 @@ fn app_settings(s: &Studio, k: &Kit) -> Vec<El> {
     sections.push(hotkeys(s, k));
     sections.push(startup(s, k));
     sections.push(updates(s, k));
-    sections.extend(config_file(s));
+    sections.push(config_file(s, k));
     sections.push(whats_new());
     sections
 }
 
 fn panel(s: &Studio, k: &Kit) -> El {
-    let tabs = SegmentedControl::new(&["Crosshair", "App"], Some(s.panel as usize))
+    let tabs = SegmentedControl::new(&["Crosshair", "Apps", "Settings"], Some(s.panel as usize))
         .key("panel")
-        .label("Settings")
+        .label("Page")
         .fit()
-        .on_pick(|s: &mut Studio, i, _: &mut Tx| s.panel = [Panel::Crosshair, Panel::App][i])
+        .on_pick(|s: &mut Studio, i, _: &mut Tx| s.panel = Panel::ALL[i])
         .build(k);
     let sections = match s.panel {
         Panel::Crosshair => crosshair_settings(s, k),
-        Panel::App => app_settings(s, k),
+        Panel::Apps => apps(s, k),
+        Panel::Settings => app_settings(s, k),
     };
     col()
         .key("controls")
-        .w(332.0)
+        .w(352.0)
         .h_full()
         .fill(Color::srgb(PANEL))
         .padding(20.0)

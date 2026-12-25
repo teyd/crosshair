@@ -1,6 +1,6 @@
 ---
 name: crosshair
-description: Change or inspect the Crosshair overlay from the command line - its colour, size, gap, dot, outline, position and profiles. Use when asked to make, tweak, switch, show or hide a crosshair.
+description: Change or inspect the Crosshair overlay from the command line - its colour, size, gap, dot, outline, position and profiles, and what it does in certain programs. Use when asked to make, tweak, switch, show or hide a crosshair, or to hide it while aiming.
 ---
 
 # Crosshair
@@ -36,10 +36,27 @@ crosshair render /tmp/crosshair.png sniper
 
 The image is enlarged, on grey, and shows the size on a 2560x1440 display.
 
+## Settings for one program
+
+They apply while that program is in front.
+
+```sh
+crosshair programs --json                       # the open programs; use "program" as the name
+crosshair set apps.game.program=game.exe apps.game.crosshair=dot apps.game.while_aiming=hide
+crosshair remove apps.game
+```
+
+A new app needs `program` in the same `set`. Every other setting starts without an effect: `crosshair` is `current`,
+`while_aiming` is `nothing`, and the hotkeys are `global`. `only_in_apps=true` hides the crosshair everywhere else.
+A profile that an app uses can't be removed.
+
 ## Edit the file
 
 For larger changes, edit the TOML file that `status` names, then run `crosshair check`. Comments survive changes made by
 the app and by `set`. While the file has a mistake, the app keeps the last good settings and saves nothing.
+
+`crosshair apply FILE` merges a whole config or a part of one, and `-` reads what is piped in. Everything it doesn't
+mention stays.
 
 ## Good to know
 

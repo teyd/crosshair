@@ -12,7 +12,7 @@ use rune_toml::Value;
 
 use crate::app::{self, APP_ID, Command};
 use crate::config::{self, Config, Problem, object};
-use crate::{autostart, reticle, update};
+use crate::{autostart, desktop, reticle, update};
 
 pub const USAGE: &str = "\
 Usage: crosshair [COMMAND]
@@ -30,9 +30,11 @@ Settings, with or without the app running (add --json for scripts and agents):
   status                  what is on screen, and where the config file is
   list                    every setting, its value and what it takes
   get PATH                one setting, or all under a path such as profiles.dot
-  set PATH=VALUE...       change settings, all or none; a new profile id adds a profile
-  remove PROFILE          remove a profile
+  set PATH=VALUE...       change settings, all or none; a new id adds a profile or an app
+  remove PATH             remove a profile or an app, such as apps.rust
   use PROFILE             switch to a profile
+  apply FILE              take over a config or a part of one; - reads what is piped in
+  programs                the open programs, by the names that apps use
   check [FILE]            look for mistakes in the config file
   render FILE [PROFILE]   draw a profile into an enlarged PNG image
   changelog               what is new in this version
@@ -83,6 +85,8 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
         ("set", [_, ..]) => set(args),
         ("remove", [path]) => remove(path),
         ("use", [profile]) => switch(profile),
+        ("apply", [file]) => apply(file),
+        ("programs", []) => Ok(programs()),
         ("check", []) => settings_path().and_then(|path| check(&path)),
         ("check", [file]) => check(Path::new(file)),
         ("render", [file]) => render(file, None),
@@ -100,8 +104,8 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::SUCCESS);
         }
         (
-            "status" | "list" | "get" | "set" | "remove" | "use" | "check" | "render" | "changelog" | "schema"
-            | "skill",
+            "status" | "list" | "get" | "set" | "remove" | "use" | "apply" | "programs" | "check" | "render"
+            | "changelog" | "schema" | "skill",
             _,
         ) => Err(Failure::Usage(format!("wrong arguments for '{command}'"))),
         _ => return None,
@@ -238,6 +242,23 @@ fn set(assignments: &[&str]) -> Result<Reply, Failure> {
         new.assign(key.trim(), value.trim())?;
     }
     changed(&path, &old, &new)
+}
+
+/// Merges a config, or a part of one, into the settings.
+fn apply(file: &str) -> Result<Reply, Failure> {
+    let (path, old, _) = open()?;
+    let text = if file == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(file) };
+    let text = text.map_err(|e| Problem { line: None, message: format!("can't read {file}: {e}") })?;
+    changed(&path, &old, &old.merged(text.trim_start_matches('\u{feff}'))?)
+}
+
+fn programs() -> Reply {
+    let found = desktop::open_programs();
+    let width = found.iter().map(|p| p.name.len()).max().unwrap_or_default();
+    let text = found.iter().map(|p| format!("{:width$}  {}\n", p.name, p.title)).collect::<String>();
+    let row = |p: &desktop::Program| object([("program", p.name.as_str().into()), ("title", p.title.as_str().into())]);
+    let text = if found.is_empty() { "No open programs found.".into() } else { text };
+    Reply::new(text, [("programs", Json::from(found.iter().map(row).collect::<Vec<_>>()))])
 }
 
 fn remove(profile: &str) -> Result<Reply, Failure> {

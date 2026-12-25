@@ -8,6 +8,6 @@ cargo build --quiet --features snap
 
 snap() { target/debug/crosshair --snap "$out/$1.png" --scene "$2" >/dev/null 2>&1; }
 snap settings forest
-snap normal normal
 snap dot dot
+snap apps apps
 snap app updated

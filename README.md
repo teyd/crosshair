@@ -16,6 +16,7 @@
 - **The 4:3 crosshair on a 1440p display.** Size it as in 1280×960 or 1920×1080, with sharp, pixelated, or soft edges.
 - **Out of the way.** Clicks go through it, it never takes focus, and its window is only as large as the crosshair.
 - **Profiles.** Switch with a hotkey. Share a crosshair as a short text code.
+- **Its own settings in every game.** Another crosshair, other hotkeys, or hidden while you aim.
 - **Made for config files and agents.** Every setting is in one TOML file and on the command line.
 - **Signed updates.** A new version installs in the background and never interrupts you.
 
@@ -35,9 +36,35 @@ Windows and macOS show a warning because the files carry no paid developer certi
 
 ## Screenshots
 
-| Normal                                                          | Dot                                              | App settings                                     |
-| --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------ |
-| ![A cyan cross with a gap on snow](docs/screenshots/normal.png) | ![A cyan dot at night](docs/screenshots/dot.png) | ![The update settings](docs/screenshots/app.png) |
+| Dot                                              | Apps                                                                                   | Settings                                                                   |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| ![A cyan dot at night](docs/screenshots/dot.png) | ![A program with its own crosshair that hides while aiming](docs/screenshots/apps.png) | ![Hotkeys, startup, updates and the config file](docs/screenshots/app.png) |
+
+## Apps
+
+Give a program its own settings under **Apps**. They apply while it is in front:
+
+- its own crosshair, or none
+- its own hotkeys
+- hide the crosshair while you aim, or show it only then, with the mouse button you choose, held or pressed again
+
+You can also show the crosshair only in these programs. Nothing changes in a program until you choose it.
+
+```toml
+only_in_apps = false
+
+[apps.game]
+name = "Game"
+program = "game.exe" # `crosshair programs` lists the open ones
+crosshair = "dot" # the id of a profile, "current", or "none"
+while_aiming = "hide" # "nothing", "hide", or "show"
+aim_button = "right" # "right", "middle", "back", or "forward"
+aim_mode = "hold" # "hold" or "toggle"
+toggle_hotkey = "global" # keys, "global", or "none"
+next_hotkey = "global"
+```
+
+Crosshair only asks the system which program is in front and whether the button is held.
 
 ## Config file
 
@@ -64,6 +91,10 @@ filter = "pixelated"
 Settings you leave out keep their default. If the file has a mistake, Crosshair names the line and keeps the last good
 settings.
 
+To take your settings elsewhere, copy the file, or use **Copy config** and **Paste config** under **Settings**. You can
+paste a part of a config too, such as one app or one profile. Everything it doesn't mention stays. `crosshair apply FILE`
+does the same.
+
 | System  | Path                                                  |
 | ------- | ----------------------------------------------------- |
 | Linux   | `~/.config/crosshair/config.toml`                     |
@@ -85,14 +116,16 @@ Run `crosshair` to open the settings window.
 | `crosshair hide`   |                | Hides the crosshair.                                 |
 | `crosshair quit`   |                | Quits the app.                                       |
 
-You can choose other hotkeys in the **App** tab. The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
+You can choose other hotkeys under **Settings**. The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
 
 These commands change the settings, whether or not the app runs:
 
 ```sh
 crosshair list                                  # every setting, its value, and what it takes
-crosshair set profiles.night.color=#FF0000      # a new id adds a profile
+crosshair set profiles.night.color=#FF0000      # a new id adds a profile or an app
 crosshair use night
+crosshair programs                              # the open programs, by the names that apps use
+crosshair apply part.toml                       # takes over a config or a part of one
 crosshair check                                 # finds mistakes in the config file
 crosshair render night.png night                # draws a profile into an enlarged image
 ```
@@ -115,14 +148,16 @@ crosshair skill > ~/.agents/skills/crosshair/SKILL.md
 Crosshair asks GitHub for a new version 10 seconds after the start and then every six hours.
 It checks the signature before it replaces its own file. The new version runs from the next start on.
 
-To turn updates off, open the **App** tab and switch off **Update automatically**.
+To turn updates off, open **Settings** and switch off **Update automatically**.
 
 [docs/releases](docs/releases) lists what changed in each version.
 
 ## What doesn't work
 
 - **Exclusive fullscreen.** The crosshair can't appear above it. Use borderless or windowed mode.
-- **Hotkeys on some Wayland desktops.** Hyprland refuses them, for example. Bind `crosshair toggle` in the desktop's settings.
+- **Some things on Wayland.** Hyprland with a Lua config does everything. Other desktops may refuse hotkeys, so bind `crosshair toggle` in
+  their settings. They only tell Crosshair about programs that run through XWayland, as most games do, and they don't
+  let a program have its own hotkeys.
 - **Dynamic crosshairs.** The crosshair doesn't react when you move or shoot.
 - **ARM on Linux and Windows, and Intel Macs.** There are no builds for them.
 - **Anti-cheat software.** We can't promise that it accepts an overlay. Check the rules first.

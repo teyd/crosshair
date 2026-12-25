@@ -15,7 +15,7 @@ A build from source never updates itself, because it has no update key.
 
 ## Add a setting
 
-The tables `GLOBAL` and `PROFILE` in `src/config.rs` describe every setting. The config file, the command line, and the
+The tables `GLOBAL`, `PROFILE` and `APP` in `src/config.rs` describe every setting. The config file, the command line, and the
 JSON schema follow from them. Afterwards, update the published schema:
 
 ```sh
@@ -41,7 +41,7 @@ If that secret is lost, installed copies can't update anymore, because no other 
 For every release:
 
 1. Set `version` in `Cargo.toml`.
-2. Describe the changes for users in `docs/releases/<version>.md`. The release, the App tab and `crosshair changelog`
+2. Describe the changes for users in `docs/releases/<version>.md`. The release, the Settings page and `crosshair changelog`
    show this text, and the program doesn't build without it.
 3. Run `cargo check` to update `Cargo.lock`.
 4. Commit all three files, push them, and wait until the CI and Release runs on `main` pass.

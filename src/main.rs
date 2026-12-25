@@ -1,14 +1,17 @@
 //! An open crosshair overlay for games.
 //!
 //! The overlay is an ordinary transparent, click-through window that the desktop draws above the
-//! game. It never opens, reads, hooks or injects into another process.
+//! game. It asks the system which program is in front and whether a mouse button is held, but never
+//! reads another program's memory, hooks it, or injects into it.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod apps;
 mod autostart;
 mod cli;
 mod config;
+mod desktop;
 mod model;
 mod reticle;
 mod ui;
