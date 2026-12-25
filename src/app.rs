@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rune::prefs::Prefs;
+use rune::prefs::{FromPrefsValue, Prefs, PrefsError, ToPrefsValue};
 use rune::{
     App, AppHandle, AppSpec, Cx, Display, DisplayTarget, El, ExclusiveZone, OverlayHandle, OverlayInput,
     OverlayOptions, OverlayPlacement, OverlaySpec, Shape, TextEdit, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
@@ -270,13 +270,14 @@ impl Studio {
 
     fn save(&mut self) {
         let results = [
-            self.prefs.set("profiles", &model::save(&self.profiles)),
-            self.prefs.set("selected", &self.selected),
-            self.prefs.set("visible", &self.visible),
-            self.prefs.set("auto_update", &self.auto_update()),
+            store(&mut self.prefs, "profiles", &model::save(&self.profiles)),
+            store(&mut self.prefs, "selected", &self.selected),
+            store(&mut self.prefs, "visible", &self.visible),
+            store(&mut self.prefs, "auto_update", &self.auto_update.load(Ordering::Relaxed)),
             match &self.display {
-                Some(name) => self.prefs.set("display", name),
-                None => self.prefs.remove("display"),
+                Some(name) => store(&mut self.prefs, "display", name),
+                None if self.prefs.contains("display") => self.prefs.remove("display"),
+                None => Ok(()),
             },
         ];
         if let Some(error) = results.into_iter().find_map(Result::err) {
@@ -284,6 +285,16 @@ impl Studio {
             self.notice = Some("Settings couldn't be saved.");
         }
     }
+}
+
+/// Saves a setting if it changed. Each `Prefs::set` rewrites the file and waits for the disk, which
+/// a hotkey pressed during a game shouldn't do more often than needed.
+fn store<T: ToPrefsValue + FromPrefsValue + PartialEq>(
+    prefs: &mut Prefs,
+    key: &str,
+    value: &T,
+) -> Result<(), PrefsError> {
+    if prefs.get::<T>(key).as_ref() == Some(value) { Ok(()) } else { prefs.set(key, value) }
 }
 
 /// Ends the process. Every change is already on disk.
