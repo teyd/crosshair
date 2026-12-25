@@ -1,9 +1,20 @@
-# Push a tag like v0.2.0 on a commit that CI has passed to publish a release. Run scripts/setup-release.sh once before the first.
+# Push a tag like v0.2.0 on a commit that CI has passed to publish a release.
+# Run scripts/setup-release.sh once before the first.
+#
+# A tag can only read caches from main. So a push that changes the dependencies or the version
+# builds here too, without publishing, and the tag then finds every dependency already built.
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    # Doesn't apply to tags.
+    paths: [Cargo.toml, Cargo.lock, rust-toolchain.toml, ".cargo/**", .github/workflows/release.yml]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 permissions:
   contents: read
@@ -28,28 +39,51 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the version and the update key
+        if: github.ref_type == 'tag'
         run: |
           grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || { echo "::error::Cargo.toml doesn't say ${GITHUB_REF_NAME#v}"; exit 1; }
           [[ "$CROSSHAIR_UPDATE_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Run scripts/setup-release.sh first"; exit 1; }
       - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref_type == 'branch' }}
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Collect the program
         run: |
           mkdir dist
           cp target/${{ matrix.target }}/release/crosshair${{ runner.os == 'Windows' && '.exe' || '' }} dist/${{ matrix.file }}
       - name: Start it once
-        run: test "$(dist/${{ matrix.file }} --version | tr -d '\r')" = "crosshair ${GITHUB_REF_NAME#v}"
+        run: |
+          version=$(dist/${{ matrix.file }} --version | tr -d '\r')
+          echo "$version"
+          [[ "$GITHUB_REF_TYPE" != tag || "$version" == "crosshair ${GITHUB_REF_NAME#v}" ]]
       - name: Wrap it in an app
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
         run: scripts/macos-app.sh dist/${{ matrix.file }} "${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.file }}
           path: dist/*
           if-no-files-found: error
 
+  signer:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/signer.sh "$RUNNER_TEMP/signer"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signer
+          path: ${{ runner.temp }}/signer/bin/rune-update-sign
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, signer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -60,13 +94,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: crosshair-*
           merge-multiple: true
-      - run: scripts/signer.sh "$RUNNER_TEMP/signer"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signer
+          path: ${{ runner.temp }}/signer
       - name: Sign the update manifest
         env:
           CROSSHAIR_SIGNING_KEY: ${{ secrets.CROSSHAIR_SIGNING_KEY }}
-          SIGNER: ${{ runner.temp }}/signer/bin/rune-update-sign
+          SIGNER: ${{ runner.temp }}/signer/rune-update-sign
         run: |
+          chmod +x "$SIGNER"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
           "$SIGNER" manifest --app crosshair --artifact desktop --channel stable \
             --version "${GITHUB_REF_NAME#v}" --sequence "$GITHUB_RUN_NUMBER" --key-env CROSSHAIR_SIGNING_KEY \
