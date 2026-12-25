@@ -7,6 +7,7 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use rune::Shortcut;
 use rune::prefs::Prefs;
 use rune_json::Value as Json;
 use rune_toml::{DocumentMut, Value};
@@ -25,6 +26,8 @@ pub struct Config {
     pub auto_update: bool,
     /// Name of the display to draw on; `None` is the primary one.
     pub display: Option<String>,
+    /// To show or hide the crosshair, and to switch to the next profile.
+    pub hotkeys: [Option<Shortcut>; 2],
     /// Never empty.
     pub profiles: Vec<Profile>,
 }
@@ -39,6 +42,8 @@ pub enum Kind {
     /// `native` or a size such as `1280x960`
     Size,
     Choice(&'static [&'static str]),
+    /// `none` or keys such as `Ctrl+Shift+X`
+    Hotkey,
 }
 
 pub struct Setting<T> {
@@ -51,7 +56,7 @@ pub struct Setting<T> {
     set: fn(&mut T, &Value),
 }
 
-pub static GLOBAL: [Setting<Config>; 2] = [
+pub static GLOBAL: [Setting<Config>; 4] = [
     Setting {
         key: "auto_update",
         kind: Kind::Switch,
@@ -65,6 +70,20 @@ pub static GLOBAL: [Setting<Config>; 2] = [
         about: "Name of the display to draw on, or primary",
         get: |c| Some(c.display.as_deref().unwrap_or("primary").into()),
         set: |c, v| c.display = Some(text(v)).filter(|name| *name != "primary").map(Into::into),
+    },
+    Setting {
+        key: "toggle_hotkey",
+        kind: Kind::Hotkey,
+        about: "Keys that show or hide the crosshair",
+        get: |c| Some(keys(c.hotkeys[0].as_ref()).into()),
+        set: |c, v| c.hotkeys[0] = hotkey(text(v)).flatten(),
+    },
+    Setting {
+        key: "next_hotkey",
+        kind: Kind::Hotkey,
+        about: "Keys that switch to the next profile",
+        get: |c| Some(keys(c.hotkeys[1].as_ref()).into()),
+        set: |c, v| c.hotkeys[1] = hotkey(text(v)).flatten(),
     },
 ];
 
@@ -199,6 +218,21 @@ fn color(text: &str) -> Option<u32> {
     hex.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
+/// Reads keys such as `Ctrl+Shift+X`, or `none`.
+fn hotkey(text: &str) -> Option<Option<Shortcut>> {
+    if text == "none" {
+        return Some(None);
+    }
+    let shortcut: Shortcut = text.parse().ok()?;
+    shortcut.require_modifier().is_ok().then_some(Some(shortcut))
+}
+
+/// A hotkey the way the config file spells it.
+pub fn keys(shortcut: Option<&Shortcut>) -> String {
+    let capital = |word: &str| word[..1].to_ascii_uppercase() + &word[1..];
+    shortcut.map_or("none".into(), |s| s.to_string().split('+').map(capital).collect::<Vec<_>>().join("+"))
+}
+
 /// Reads a size such as `1280x960`.
 pub fn size(text: &str) -> Option<[i32; 2]> {
     let (width, height) = text.split_once('x')?;
@@ -214,6 +248,7 @@ impl Kind {
             (Self::Color, Value::String(s)) => color(s).is_some(),
             (Self::Size, Value::String(s)) => s == "native" || size(s).is_some(),
             (Self::Choice(all), Value::String(s)) => all.contains(&s.as_str()),
+            (Self::Hotkey, Value::String(s)) => hotkey(s).is_some(),
             _ => false,
         }
     }
@@ -236,6 +271,7 @@ impl Kind {
             Self::Color => "color",
             Self::Size => "size",
             Self::Choice(_) => "choice",
+            Self::Hotkey => "hotkey",
         }
     }
 
@@ -243,7 +279,7 @@ impl Kind {
     pub fn schema(&self) -> Vec<(String, Json)> {
         let kind = |name: &str| ("type".into(), name.into());
         match self {
-            Self::Text => vec![kind("string")],
+            Self::Text | Self::Hotkey => vec![kind("string")],
             Self::Switch => vec![kind("boolean")],
             Self::Number(range) => vec![
                 kind("integer"),
@@ -271,6 +307,7 @@ impl fmt::Display for Kind {
                 write!(f, "\"native\" or a size such as \"1280x960\", with sides from {low} to {high}")
             }
             Self::Choice(all) => write!(f, "one of {}", all.join(", ")),
+            Self::Hotkey => f.write_str("none, or keys with Ctrl, Alt or Super such as \"Ctrl+Shift+X\""),
         }
     }
 }
@@ -360,7 +397,8 @@ fn blank(id: &str) -> Profile {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { auto_update: true, display: None, profiles: model::presets() }
+        let hotkeys = ["Ctrl+Shift+X", "Ctrl+Shift+C"].map(|keys| keys.parse().ok());
+        Self { auto_update: true, display: None, hotkeys, profiles: model::presets() }
     }
 }
 
@@ -371,6 +409,10 @@ impl Config {
             root.as_table().unwrap_or_default().iter().cloned().partition(|(key, _)| key == "profiles");
         let mut config = Self::default();
         read_table(source, &GLOBAL, "", &global, &mut config)?;
+        if config.hotkeys[0].is_some() && config.hotkeys[0] == config.hotkeys[1] {
+            let line = line_of(source, "", "next_hotkey").or_else(|| line_of(source, "", "toggle_hotkey"));
+            return Err(Problem { line, message: "both hotkeys are the same".into() });
+        }
         let Some((_, profiles)) = profiles.first() else { return Ok(config) };
         let profiles = profiles.as_table().ok_or_else(|| Problem::new("profiles must be a table"))?;
         if profiles.is_empty() {
@@ -465,7 +507,9 @@ pub fn fresh(config: &Config) -> Result<String, Problem> {
         "#:schema {SCHEMA_URL}\n\
          # Crosshair applies changes to this file as soon as you save it.\n\
          # `crosshair list` explains every setting, `crosshair check` finds mistakes.\n\n\
-         auto_update = true\n"
+         auto_update = true\n\
+         toggle_hotkey = \"Ctrl+Shift+X\"\n\
+         next_hotkey = \"Ctrl+Shift+C\"\n"
     );
     edit(&header, &Config::default(), config)
 }
@@ -536,6 +580,7 @@ pub fn open(path: &Path, prefs: &Prefs) -> Result<Config, Problem> {
     let config = Config {
         auto_update: prefs.get("auto_update").unwrap_or(true),
         display: prefs.get("display"),
+        hotkeys: Config::default().hotkeys,
         profiles: model::load(&prefs.get::<String>("profiles").unwrap_or_default()),
     };
     write(path, &fresh(&config)?)?;
@@ -653,6 +698,15 @@ mod tests {
             assert!(config.assign(path, typed).is_err(), "{path}={typed}");
         }
         assert_eq!(config, Config::default());
+        for bad in ["X", "Ctrl+", "Shift+A", ""] {
+            assert!(config.assign("next_hotkey", bad).is_err(), "{bad:?}");
+        }
+        config.assign("next_hotkey", "alt+f9").unwrap();
+        assert_eq!(keys(config.hotkeys[1].as_ref()), "Alt+F9");
+        config.assign("next_hotkey", "ctrl+shift+x").unwrap();
+        assert!(Config::parse(&fresh(&config).unwrap()).is_err(), "both are the same");
+        config.assign("next_hotkey", "none").unwrap();
+        assert_eq!(Config::parse(&fresh(&config).unwrap()), Ok(config.clone()));
         config.assign("auto_update", "off").unwrap();
         config.assign("profiles.new.length", "7").unwrap();
         assert!(!config.auto_update && config.profile("new").unwrap().crosshair.length == 7);

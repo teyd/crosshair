@@ -3,12 +3,13 @@
 use std::ops::RangeInclusive;
 
 use rune::{Color, Cx, El, ScrollSpec, Shape, TextStyle, Tx, canvas_with, col, el, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, Kit, PaletteSeed, SegmentedControl, Slider, Switch};
+use rune_kit::{Button, ButtonVariant, Kit, PaletteSeed, SegmentedControl, ShortcutRecorder, Slider, Switch};
 
-use crate::app::{NEXT_KEY, Panel, Studio, TOGGLE_KEY, Updates};
+use crate::app::{HOTKEYS, Panel, Studio, Updates};
+use crate::config::keys;
 use crate::model::{self, Crosshair, FULL_HD, Filter, Resolution, STRETCHED};
 use crate::reticle;
-use crate::update::{DOWNLOAD_PAGE, Outcome, VERSION};
+use crate::update::{CHANGELOG, DOWNLOAD_PAGE, Outcome, VERSION};
 
 const TITLE: TextStyle = TextStyle::new(17.0, 650.0);
 const HEADING: TextStyle = TextStyle::new(13.0, 650.0);
@@ -78,10 +79,11 @@ pub fn view(s: &Studio, _: &mut Cx<Studio>) -> El {
 }
 
 fn header(s: &Studio, k: &Kit) -> El {
-    let hint = if s.hotkeys {
-        format!("{TOGGLE_KEY} toggles, {NEXT_KEY} switches profile")
-    } else {
+    let hint = if s.hotkeys_refused {
         "To use hotkeys, bind 'crosshair toggle' in your desktop's settings".into()
+    } else {
+        let hints = s.hotkeys.iter().zip(["toggles", "switches profile"]);
+        hints.filter_map(|(h, what)| Some(format!("{} {what}", keys(Some(h.as_ref()?))))).collect::<Vec<_>>().join(", ")
     };
     let state = if s.visible { "On screen" } else { "Hidden" };
     row()
@@ -473,11 +475,43 @@ fn crosshair_settings(s: &Studio, k: &Kit) -> Vec<El> {
     ]
 }
 
+/// Small text that may take several lines.
+fn note(shown: impl Into<String>, color: u32) -> El {
+    text(shown.into()).font(SMALL).color(Color::srgb(color)).w_full().wrap_anywhere()
+}
+
+fn hotkeys(s: &Studio, k: &Kit) -> El {
+    if s.hotkeys_refused {
+        let help = "Your desktop doesn't let apps set hotkeys. Bind these commands to keys in its settings: \
+                    crosshair toggle, crosshair next";
+        return section("Hotkeys", [note(help, MUTED)]);
+    }
+    let rows = HOTKEYS.iter().enumerate().map(|(i, hotkey)| {
+        let recorder = ShortcutRecorder::new(hotkey.about, &s.recorders[i], move |s: &mut Studio| &mut s.recorders[i])
+            .label(hotkey.about)
+            .width(292.0)
+            .on_change(move |s: &mut Studio, keys, _| s.set_hotkey(i, keys))
+            .build(k);
+        let error = s.hotkey_errors[i].as_ref().map(|error| note(error.as_str(), INK).role("alert"));
+        let label = text(hotkey.about).font(BODY).color(Color::srgb(INK));
+        col().key(format!("hotkey-{i}")).w_full().gap(6.0).child(label).child(recorder).children(error)
+    });
+    let wait = s.hotkeys_wait.then(|| note("The new hotkeys work from the next start on.", MUTED).role("status"));
+    section("Hotkeys", rows.chain(wait))
+}
+
+fn whats_new() -> El {
+    let lines = CHANGELOG.lines().filter(|line| !line.is_empty()).map(|line| match line.strip_prefix("### ") {
+        Some(title) => text(title).font(BODY).color(Color::srgb(INK)),
+        None => note(line.replacen("- ", "• ", 1).replace('`', ""), MUTED),
+    });
+    section("What's new", lines)
+}
+
 /// Where the settings are, and what is wrong with them.
 fn config_file(s: &Studio) -> Option<El> {
-    let line = |shown: String, color: u32| text(shown).font(SMALL).color(Color::srgb(color)).w_full().wrap_anywhere();
-    let path = line(s.config_path()?.display().to_string(), MUTED);
-    let error = s.config_error.as_ref().map(|error| line(format!("Mistake in the file, {error}"), INK).role("alert"));
+    let path = note(s.config_path()?.display().to_string(), MUTED);
+    let error = s.config_error.as_ref().map(|error| note(format!("Mistake in the file, {error}"), INK).role("alert"));
     Some(section("Config file", [Some(path), error].into_iter().flatten()))
 }
 
@@ -498,8 +532,10 @@ fn app_settings(s: &Studio, k: &Kit) -> Vec<El> {
             .build(k);
         sections.push(section("Display", [pick]));
     }
+    sections.push(hotkeys(s, k));
     sections.push(updates(s, k));
     sections.extend(config_file(s));
+    sections.push(whats_new());
     sections
 }
 

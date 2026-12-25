@@ -34,6 +34,7 @@ Settings, with or without the app running (add --json for scripts and agents):
   use PROFILE             switch to a profile
   check [FILE]            look for mistakes in the config file
   render FILE [PROFILE]   draw a profile into an enlarged PNG image
+  changelog               what is new in this version
   schema                  the JSON schema of the config file
   skill                   instructions for AI agents
 
@@ -85,6 +86,10 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
         ("check", [file]) => check(Path::new(file)),
         ("render", [file]) => render(file, None),
         ("render", [file, profile]) => render(file, Some(profile)),
+        ("changelog", []) => {
+            println!("Crosshair {}\n\n{}", update::VERSION, update::CHANGELOG.trim_end());
+            return Some(ExitCode::SUCCESS);
+        }
         ("schema", []) => {
             println!("{}", rune_json::to_string_pretty(&config::schema()).unwrap_or_default());
             return Some(ExitCode::SUCCESS);
@@ -93,9 +98,11 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
             print!("{}", include_str!("../skills/crosshair/SKILL.md"));
             return Some(ExitCode::SUCCESS);
         }
-        ("status" | "list" | "get" | "set" | "remove" | "use" | "check" | "render" | "schema" | "skill", _) => {
-            Err(Failure::Usage(format!("wrong arguments for '{command}'")))
-        }
+        (
+            "status" | "list" | "get" | "set" | "remove" | "use" | "check" | "render" | "changelog" | "schema"
+            | "skill",
+            _,
+        ) => Err(Failure::Usage(format!("wrong arguments for '{command}'"))),
         _ => return None,
     };
     let (text, mut fields, code) = match result {

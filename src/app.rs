@@ -8,9 +8,10 @@ use std::time::Duration;
 use rune::prefs::{FromPrefsValue, Prefs, PrefsError, ToPrefsValue};
 use rune::{
     App, AppHandle, AppSpec, Cx, Display, DisplayTarget, El, ExclusiveZone, OverlayHandle, OverlayInput,
-    OverlayOptions, OverlayPlacement, OverlaySpec, Shape, TextEdit, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx,
-    canvas_with,
+    OverlayOptions, OverlayPlacement, OverlaySpec, Shape, Shortcut, ShortcutError, ShortcutId, TextEdit, Tray,
+    TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, canvas_with,
 };
+use rune_kit::{ShortcutRecorderState, shortcut_error_message};
 
 use crate::config::{self, Config};
 use crate::model::{Crosshair, Filter, Profile, Resolution, STRETCHED};
@@ -18,8 +19,30 @@ use crate::update::{Outcome, Updater};
 use crate::{cli, reticle, ui};
 
 pub const APP_ID: &str = "io.github.teyd.Crosshair";
-pub const TOGGLE_KEY: &str = "Ctrl+Shift+X";
-pub const NEXT_KEY: &str = "Ctrl+Shift+C";
+
+/// Something a hotkey does. In the order of [`Config::hotkeys`].
+pub struct Hotkey {
+    id: &'static str,
+    pub about: &'static str,
+    run: fn(&mut Studio, &mut Tx),
+}
+
+pub const HOTKEYS: [Hotkey; 2] = [
+    Hotkey { id: "toggle", about: "Show or hide the crosshair", run: |s, _| s.run(Command::Toggle) },
+    Hotkey { id: "next", about: "Switch to the next profile", run: |s, _| s.run(Command::Next) },
+];
+
+/// Whether the desktop itself assigns hotkeys and asks the user about them. It takes all of an
+/// app's hotkeys at once and may ask each time they change, so they're only sent at the start.
+fn desktop_assigns_hotkeys() -> bool {
+    let set = |name| std::env::var(name).unwrap_or_default();
+    cfg!(target_os = "linux")
+        && match set("XDG_SESSION_TYPE").as_str() {
+            "wayland" => true,
+            "x11" => false,
+            _ => !set("WAYLAND_DISPLAY").is_empty(),
+        }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -84,8 +107,17 @@ pub struct Studio {
     pub displays: Vec<Display>,
     /// Name of the display to draw on; `None` is the primary one.
     pub display: Option<String>,
-    /// False once the desktop has refused the global hotkeys.
-    pub hotkeys: bool,
+    /// In the order of [`HOTKEYS`].
+    pub hotkeys: [Option<Shortcut>; 2],
+    /// The fields that record a new hotkey.
+    pub recorders: [ShortcutRecorderState; 2],
+    /// Why a hotkey doesn't work.
+    pub hotkey_errors: [Option<String>; 2],
+    registered: [Option<ShortcutId>; 2],
+    /// The desktop has refused all hotkeys.
+    pub hotkeys_refused: bool,
+    /// New hotkeys work from the next start on.
+    pub hotkeys_wait: bool,
     pub updates: Updates,
     updater: Option<Arc<Updater>>,
     auto_update: Arc<AtomicBool>,
@@ -132,7 +164,12 @@ impl Studio {
             notice: None,
             displays: Vec::new(),
             display: saved.display.clone(),
-            hotkeys: true,
+            recorders: saved.hotkeys.clone().map(ShortcutRecorderState::new),
+            hotkeys: saved.hotkeys.clone(),
+            hotkey_errors: [None, None],
+            registered: [None, None],
+            hotkeys_refused: false,
+            hotkeys_wait: false,
             updates: Updates::Unsupported,
             updater: None,
             auto_update: Arc::new(AtomicBool::new(saved.auto_update)),
@@ -253,6 +290,59 @@ impl Studio {
         }
     }
 
+    /// Registers hotkey `i` as `keys` and releases the one it had. On an error it keeps that one.
+    fn register(&mut self, i: usize, keys: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        let Some(handle) = &self.handle else { return Ok(()) };
+        if desktop_assigns_hotkeys() {
+            self.hotkeys_wait = true;
+            return Ok(());
+        }
+        let Hotkey { id, about, run } = HOTKEYS[i];
+        let new = keys.map(|keys| handle.register_shortcut_named(keys.clone(), id, about, run)).transpose()?;
+        if let Some(old) = std::mem::replace(&mut self.registered[i], new) {
+            let _ = handle.unregister_shortcut(old);
+        }
+        self.hotkey_errors[i] = None;
+        Ok(())
+    }
+
+    /// Changes a hotkey from the settings window.
+    pub fn set_hotkey(&mut self, i: usize, keys: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        if keys.is_some() && self.hotkeys[1 - i].as_ref() == keys {
+            return Err(ShortcutError::Conflict);
+        }
+        self.register(i, keys)?;
+        self.hotkeys[i] = keys.cloned();
+        self.save();
+        Ok(())
+    }
+
+    /// Registers the hotkeys as they are in the settings.
+    fn register_hotkeys(&mut self, which: impl IntoIterator<Item = usize>) {
+        for i in which {
+            let keys = self.hotkeys[i].clone();
+            self.recorders[i] = ShortcutRecorderState::new(keys.clone());
+            if let Err(error) = self.register(i, keys.as_ref()) {
+                let message = shortcut_error_message(&error, keys.as_ref());
+                eprintln!("crosshair: {message}");
+                self.hotkey_errors[i] = Some(message);
+                self.recorders[i].mark_unregistered();
+            }
+        }
+    }
+
+    fn adopt_hotkeys(&mut self, new: &[Option<Shortcut>; 2]) {
+        let changed: Vec<usize> = (0..new.len()).filter(|i| self.hotkeys[*i] != new[*i]).collect();
+        self.hotkeys.clone_from(new);
+        // Release them all first, because the two may have swapped their keys.
+        for i in &changed {
+            if let (Some(old), Some(handle)) = (self.registered[*i].take(), &self.handle) {
+                let _ = handle.unregister_shortcut(old);
+            }
+        }
+        self.register_hotkeys(changed);
+    }
+
     fn sync_tray(&self) {
         if let Ok(tray) = self.tray.lock()
             && let Some(tray) = tray.as_ref()
@@ -307,7 +397,12 @@ impl Studio {
     }
 
     fn config(&self) -> Config {
-        Config { auto_update: self.auto_update(), display: self.display.clone(), profiles: self.profiles.clone() }
+        Config {
+            auto_update: self.auto_update(),
+            display: self.display.clone(),
+            hotkeys: self.hotkeys.clone(),
+            profiles: self.profiles.clone(),
+        }
     }
 
     fn save(&mut self) {
@@ -338,6 +433,7 @@ impl Studio {
             self.selected = config.profiles.iter().position(|p| p.id == *id).unwrap_or(0);
             self.profiles.clone_from(&config.profiles);
             self.display.clone_from(&config.display);
+            self.adopt_hotkeys(&config.hotkeys);
             self.auto_update.store(config.auto_update, Ordering::Relaxed);
             if self.name.text != self.profiles[self.selected].name {
                 self.name = TextEdit::new(&self.profiles[self.selected].name);
@@ -420,7 +516,7 @@ fn quit() -> ! {
 /// whether the desktop refused the hotkeys.
 fn poll(s: &mut Studio, _: f64, _: &mut Tx) -> bool {
     let refused = s.handle.as_ref().is_some_and(|h| !h.take_shortcut_errors().is_empty());
-    s.hotkeys &= !refused;
+    s.hotkeys_refused |= refused;
     if s.profiles[s.selected].name == s.name.text {
         return refused;
     }
@@ -526,7 +622,10 @@ pub fn run(command: Option<Command>) {
                 s.panel = Panel::App;
                 s.updates = Updates::Found(Outcome::Installed("0.3.0".into()));
             }),
-            ("no-hotkeys", |s| s.hotkeys = false),
+            ("no-hotkeys", |s| {
+                s.panel = Panel::App;
+                s.hotkeys_refused = true;
+            }),
             ("mistake", |s| {
                 s.panel = Panel::App;
                 s.config_path = Some("~/.config/crosshair/config.toml".into());
@@ -546,10 +645,15 @@ pub fn run(command: Option<Command>) {
             ui::view,
         )
     };
-    let mut app = App::new(spec)
-        .keep_running()
-        .global_shortcut_named(TOGGLE_KEY, "toggle", "Show or hide the crosshair", |s, _| s.run(Command::Toggle))
-        .global_shortcut_named(NEXT_KEY, "next", "Switch to the next profile", |s, _| s.run(Command::Next));
+    let mut app = App::new(spec).keep_running();
+    if !headless && desktop_assigns_hotkeys() {
+        let config = config::path().and_then(|path| config::load(&path).ok()?).unwrap_or_default();
+        for (Hotkey { id, about, run }, keys) in HOTKEYS.into_iter().zip(config.hotkeys) {
+            if let Some(keys) = keys {
+                app = app.global_shortcut_named(&keys.to_string(), id, about, run);
+            }
+        }
+    }
     let handle = app.handle();
 
     let opener = handle.clone();
@@ -588,6 +692,9 @@ pub fn run(command: Option<Command>) {
                 watch(path, app_handle.clone());
             }
             s.handle = Some(app_handle);
+            if !desktop_assigns_hotkeys() {
+                s.register_hotkeys(0..HOTKEYS.len());
+            }
             if let Some(updater) = updater {
                 s.updater = Some(updater.clone());
                 s.updates = Updates::Idle;

@@ -46,6 +46,8 @@ save the file, and it keeps your comments.
 
 ```toml
 auto_update = true
+toggle_hotkey = "Ctrl+Shift+X"
+next_hotkey = "none"
 display = "primary"
 
 [profiles.night]
@@ -81,7 +83,7 @@ Run `crosshair` to open the settings window.
 | `crosshair hide`   |                | Hides the crosshair.                             |
 | `crosshair quit`   |                | Quits the app.                                   |
 
-The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
+You can choose other hotkeys in the **App** tab. The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
 
 These commands change the settings, whether or not the app runs:
 
@@ -112,6 +114,8 @@ Crosshair asks GitHub for a new version 10 seconds after the start and then ever
 It checks the signature before it replaces its own file. The new version runs from the next start on.
 
 To turn updates off, open the **App** tab and switch off **Update automatically**.
+
+[docs/releases](docs/releases) lists what changed in each version.
 
 ## What doesn't work
 

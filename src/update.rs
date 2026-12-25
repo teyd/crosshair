@@ -19,6 +19,8 @@ use rune_update::transport::{Transport, UreqTransport};
 use rune_update::trust::{SignatureMode, TrustPolicy};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What changed in this version. Without the file, the program doesn't build.
+pub const CHANGELOG: &str = include_str!(concat!("../docs/releases/", env!("CARGO_PKG_VERSION"), ".md"));
 pub const DOWNLOAD_PAGE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 const MANIFEST: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest/download/latest.json");
 

@@ -118,5 +118,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum -- * > ../SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md" \
             --title "Crosshair ${GITHUB_REF_NAME#v}" dist/* SHA256SUMS

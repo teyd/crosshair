@@ -41,9 +41,11 @@ If that secret is lost, installed copies can't update anymore, because no other 
 For every release:
 
 1. Set `version` in `Cargo.toml`.
-2. Run `cargo check` to update `Cargo.lock`.
-3. Commit both files, push them, and wait until the CI and Release runs on `main` pass.
+2. Describe the changes for users in `docs/releases/<version>.md`. The release, the App tab and `crosshair changelog`
+   show this text, and the program doesn't build without it.
+3. Run `cargo check` to update `Cargo.lock`.
+4. Commit all three files, push them, and wait until the CI and Release runs on `main` pass.
    That Release run publishes nothing. It builds the dependencies, so that the next step is fast.
-4. Push a tag with the same version, for example `git tag v0.2.0 && git push origin v0.2.0`.
+5. Push a tag with the same version, for example `git tag v0.2.0 && git push origin v0.2.0`.
 
 `.github/workflows/release.yml` then builds every platform, signs `latest.json`, and publishes the release.

@@ -12,6 +12,14 @@
       "type": "string",
       "description": "Name of the display to draw on, or primary"
     },
+    "toggle_hotkey": {
+      "type": "string",
+      "description": "Keys that show or hide the crosshair"
+    },
+    "next_hotkey": {
+      "type": "string",
+      "description": "Keys that switch to the next profile"
+    },
     "profiles": {
       "type": "object",
       "description": "The crosshairs, each under an id of letters, digits, - and _",
