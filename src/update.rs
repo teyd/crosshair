@@ -5,8 +5,9 @@
 //! start on; nothing here interrupts a running game.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::{fs, io};
 
 use rune_update::config::UpdaterConfig;
@@ -117,13 +118,29 @@ fn try_out(new: &Path, version: &str) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(new, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
-    let output =
-        Command::new(new).arg("--version").output().map_err(|e| format!("version {version} won't run: {e}"))?;
+    let output = version_of(new).map_err(|e| format!("version {version} won't run: {e}"))?;
     let reported = String::from_utf8_lossy(&output.stdout);
     if reported.trim() == format!("crosshair {version}") {
         Ok(())
     } else {
         Err(format!("version {version} reports itself as {reported:?}"))
+    }
+}
+
+/// Runs `program --version`.
+///
+/// Linux refuses to run a file that is open for writing. A program that another thread starts
+/// during the download inherits the open file for a moment, so this waits for it to let go.
+fn version_of(program: &Path) -> io::Result<Output> {
+    let mut tries = 0;
+    loop {
+        match Command::new(program).arg("--version").output() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
     }
 }
 

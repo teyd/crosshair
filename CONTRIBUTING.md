@@ -33,7 +33,7 @@ For every release:
 
 1. Set `version` in `Cargo.toml`.
 2. Run `cargo check` to update `Cargo.lock`.
-3. Commit both files and push them.
+3. Commit both files, push them, and wait until CI passes.
 4. Push a tag with the same version, for example `git tag v0.2.0 && git push origin v0.2.0`.
 
 `.github/workflows/release.yml` then builds every platform, signs `latest.json`, and publishes the release.

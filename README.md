@@ -29,7 +29,6 @@ Download the file for your system from the [latest release](https://github.com/t
 | Windows x64         | `crosshair-windows-x64.exe`     | Confirm the SmartScreen warning.            |
 | Linux x64           | `crosshair-linux-x64`           | Run `chmod +x crosshair-linux-x64`.         |
 | macOS Apple silicon | `crosshair-macos-arm64.app.zip` | Allow the app under **Privacy & Security**. |
-| macOS Intel         | `crosshair-macos-x64.app.zip`   | Allow the app under **Privacy & Security**. |
 
 Windows and macOS show a warning because the files carry no paid developer certificate.
 
@@ -65,7 +64,7 @@ To turn updates off, open the **App** tab and switch off **Update automatically*
 - **Exclusive fullscreen.** The crosshair can't appear above it. Use borderless or windowed mode.
 - **Hotkeys on some Wayland desktops.** Hyprland refuses them, for example. Bind `crosshair toggle` in the desktop's settings.
 - **Dynamic crosshairs.** The crosshair doesn't react when you move or shoot.
-- **ARM on Linux and Windows.** There are no builds for it.
+- **ARM on Linux and Windows, and Intel Macs.** There are no builds for them.
 - **Anti-cheat software.** We can't promise that it accepts an overlay. Check the rules first.
 
 ## Contributing
