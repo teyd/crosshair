@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Crosshair config",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "auto_update": {
+      "type": "boolean",
+      "description": "Install new versions in the background"
+    },
+    "display": {
+      "type": "string",
+      "description": "Name of the display to draw on, or primary"
+    },
+    "profiles": {
+      "type": "object",
+      "description": "The crosshairs, each under an id of letters, digits, - and _",
+      "patternProperties": {
+        "^[A-Za-z0-9_-]+$": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Name shown in the settings window"
+            },
+            "color": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$",
+              "description": "Colour as #RRGGBB"
+            },
+            "opacity": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 100,
+              "description": "Opacity in percent"
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 30,
+              "description": "Length of each line in pixels; 0 draws none"
+            },
+            "gap": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 20,
+              "description": "Distance from the centre to each line in pixels"
+            },
+            "thickness": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "description": "Thickness of the lines in pixels"
+            },
+            "dot": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12,
+              "description": "Width of the centre dot in pixels; 0 draws none"
+            },
+            "round_dot": {
+              "type": "boolean",
+              "description": "Draw the dot round instead of square"
+            },
+            "outline": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3,
+              "description": "Width of the black edge in pixels; 0 draws none"
+            },
+            "offset_x": {
+              "type": "integer",
+              "minimum": -400,
+              "maximum": 400,
+              "description": "Distance to the right of the display's centre in pixels"
+            },
+            "offset_y": {
+              "type": "integer",
+              "minimum": -400,
+              "maximum": 400,
+              "description": "Distance below the display's centre in pixels"
+            },
+            "resolution": {
+              "type": "string",
+              "pattern": "^(native|[0-9]{3,4}x[0-9]{3,4})$",
+              "description": "Size the crosshair as in a game at this resolution, such as 1280x960, or native"
+            },
+            "stretch": {
+              "type": "boolean",
+              "description": "With a resolution: fill the screen, which widens 4:3"
+            },
+            "filter": {
+              "type": "string",
+              "enum": [
+                "sharp",
+                "pixelated",
+                "soft"
+              ],
+              "description": "With a resolution: how the crosshair is enlarged"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

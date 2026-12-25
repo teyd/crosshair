@@ -25,7 +25,12 @@ name = "crosshair"
 version = "0.2.1"
 dependencies = [
  "rune",
+ "rune-codecs",
+ "rune-core",
+ "rune-fs-watch",
+ "rune-json",
  "rune-kit",
+ "rune-toml",
  "rune-update",
 ]
 
@@ -296,6 +301,15 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "rune-alloc",
  "rune-unicode",
+]
+
+[[package]]
+name = "rune-fs-watch"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
+dependencies = [
+ "libc",
+ "rune-win32",
 ]
 
 [[package]]
@@ -729,6 +743,11 @@ dependencies = [
 
 [[package]]
 name = "rune-time"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
+
+[[package]]
+name = "rune-toml"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
 

@@ -5,6 +5,8 @@
 
 use std::ops::RangeInclusive;
 
+use crate::config::new_id;
+
 /// Prefix of a share code. Bump it when a field changes meaning.
 const VERSION: &str = "x1";
 
@@ -63,7 +65,7 @@ pub const THICKNESS: RangeInclusive<i32> = 1..=10;
 pub const DOT: RangeInclusive<i32> = 0..=12;
 pub const OUTLINE: RangeInclusive<i32> = 0..=3;
 pub const OFFSET: RangeInclusive<i32> = -400..=400;
-const SIDE: RangeInclusive<i32> = 320..=7680;
+pub const SIDE: RangeInclusive<i32> = 320..=7680;
 
 impl Default for Crosshair {
     fn default() -> Self {
@@ -116,7 +118,7 @@ impl Crosshair {
         if r.stretch { [x, y] } else { [x.min(y); 2] }
     }
 
-    /// A one-line text form, used both for sharing and for saving.
+    /// A one-line text form for sharing.
     pub fn code(&self) -> String {
         let mut code = format!(
             "{VERSION};c={:06X};o={};l={};g={};t={};d={};r={};b={};h={};v={}",
@@ -177,6 +179,8 @@ impl Crosshair {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
+    /// What the config file and the command line call it.
+    pub id: String,
     pub name: String,
     pub crosshair: Crosshair,
 }
@@ -193,25 +197,23 @@ pub fn presets() -> Vec<Profile> {
         ("Normal", Crosshair { color: 0x00FFFF, ..base }),
         ("Dot", Crosshair { length: 0, dot: 4, round_dot: true, outline: 1, color: 0x00FFFF, ..base }),
     ]
-    .map(|(name, crosshair)| Profile { name: name.into(), crosshair })
-    .into()
+    .into_iter()
+    .fold(Vec::new(), |all, (name, crosshair)| with(all, name, crosshair))
 }
 
-/// One profile per line: share code, tab, name.
-pub fn save(profiles: &[Profile]) -> String {
-    let line = |p: &Profile| format!("{}\t{}", p.crosshair.code(), p.name.replace(['\n', '\r', '\t'], " "));
-    profiles.iter().map(line).collect::<Vec<_>>().join("\n")
+fn with(mut profiles: Vec<Profile>, name: &str, crosshair: Crosshair) -> Vec<Profile> {
+    profiles.push(Profile { id: new_id(name, &profiles), name: name.into(), crosshair });
+    profiles
 }
 
-/// Reads [`save`]'s text, skipping lines it can't read. Never empty: falls back to [`presets`].
+/// Reads the profiles of version 0.2: one per line, as share code, tab, name. Skips lines it can't
+/// read. Never empty: falls back to [`presets`].
 pub fn load(text: &str) -> Vec<Profile> {
-    let profiles: Vec<Profile> = text
-        .lines()
-        .filter_map(|line| {
-            let (code, name) = line.split_once('\t')?;
-            Some(Profile { name: name.into(), crosshair: Crosshair::parse(code)? })
-        })
-        .collect();
+    let lines = text.lines().filter_map(|line| {
+        let (code, name) = line.split_once('\t')?;
+        Some((name, Crosshair::parse(code)?))
+    });
+    let profiles = lines.fold(Vec::new(), |all, (name, crosshair)| with(all, name, crosshair));
     if profiles.is_empty() { presets() } else { profiles }
 }
 
@@ -247,13 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn profiles_round_trip_and_never_end_up_empty() {
-        let mut profiles = presets();
-        profiles[0].name = "Rust\t(AK)\nnight".into();
-        let loaded = load(&save(&profiles));
-        assert_eq!(loaded.len(), profiles.len());
-        assert_eq!(loaded[0].name, "Rust (AK) night");
-        assert_eq!(loaded[1..], profiles[1..]);
+    fn profiles_of_version_0_2_are_read_and_never_end_up_empty() {
+        let line = |p: &Profile| format!("{}\t{}\n", p.crosshair.code(), p.name);
+        let text: String = presets().iter().map(line).collect();
+        assert_eq!(load(&format!("{text}broken\n")), presets());
         assert_eq!(load("broken"), presets());
     }
 }

@@ -1,5 +1,6 @@
 //! The app's state and everything that changes it: profiles, the overlay, hotkeys, tray, disk.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,31 +12,35 @@ use rune::{
     canvas_with,
 };
 
-use crate::model::{self, Crosshair, Filter, Profile, Resolution, STRETCHED};
+use crate::config::{self, Config};
+use crate::model::{Crosshair, Filter, Profile, Resolution, STRETCHED};
 use crate::update::{Outcome, Updater};
-use crate::{reticle, ui};
+use crate::{cli, reticle, ui};
 
 pub const APP_ID: &str = "io.github.teyd.Crosshair";
 pub const TOGGLE_KEY: &str = "Ctrl+Shift+X";
 pub const NEXT_KEY: &str = "Ctrl+Shift+C";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Toggle,
     Show,
     Hide,
     Next,
+    /// Switch to the profile with this id.
+    Use(String),
     Quit,
 }
 
 impl Command {
-    pub fn parse(arg: &str) -> Option<Self> {
-        Some(match arg {
-            "toggle" => Self::Toggle,
-            "show" => Self::Show,
-            "hide" => Self::Hide,
-            "next" => Self::Next,
-            "quit" => Self::Quit,
+    pub fn parse(args: &[&str]) -> Option<Self> {
+        Some(match args {
+            ["toggle"] => Self::Toggle,
+            ["show"] => Self::Show,
+            ["hide"] => Self::Hide,
+            ["next"] => Self::Next,
+            ["use", id] => Self::Use((*id).into()),
+            ["quit"] => Self::Quit,
             _ => return None,
         })
     }
@@ -87,13 +92,36 @@ pub struct Studio {
     handle: Option<AppHandle<Studio>>,
     overlay: Option<OverlayHandle<Drawn>>,
     tray: Arc<Mutex<Option<Tray>>>,
+    /// What is on screen: the profile in use and whether it shows. Settings are in the config file.
     prefs: Prefs,
+    /// `None` in screenshots, which leave the disk alone.
+    config_path: Option<PathBuf>,
+    /// What the config file said when it was last read or written.
+    saved: Config,
+    /// The mistake in the config file, if there is one.
+    pub config_error: Option<String>,
+    /// Tells the command line that the app is running.
+    running: Option<std::fs::File>,
+}
+
+/// The position of the profile in use.
+pub fn selected(prefs: &Prefs, profiles: &[Profile]) -> usize {
+    match prefs.get::<String>("profile") {
+        Some(id) => profiles.iter().position(|p| p.id == id).unwrap_or(0),
+        // Version 0.2 saved the position.
+        None => prefs.get("selected").filter(|i| *i < profiles.len()).unwrap_or(0),
+    }
 }
 
 impl Studio {
-    fn new(prefs: Prefs) -> Self {
-        let profiles = model::load(&prefs.get::<String>("profiles").unwrap_or_default());
-        let selected = prefs.get::<usize>("selected").unwrap_or(0).min(profiles.len() - 1);
+    fn new(prefs: Prefs, config_path: Option<PathBuf>) -> Self {
+        let loaded = config_path.as_ref().map_or_else(|| Ok(Config::default()), |path| config::open(path, &prefs));
+        let (saved, config_error) = match loaded {
+            Ok(config) => (config, None),
+            Err(problem) => (Config::default(), Some(problem.to_string())),
+        };
+        let profiles = saved.profiles.clone();
+        let selected = selected(&prefs, &profiles);
         Self {
             name: TextEdit::new(&profiles[selected].name),
             profiles,
@@ -103,15 +131,19 @@ impl Studio {
             panel: Panel::Crosshair,
             notice: None,
             displays: Vec::new(),
-            display: prefs.get("display"),
+            display: saved.display.clone(),
             hotkeys: true,
             updates: Updates::Unsupported,
             updater: None,
-            auto_update: Arc::new(AtomicBool::new(prefs.get("auto_update").unwrap_or(true))),
+            auto_update: Arc::new(AtomicBool::new(saved.auto_update)),
             handle: None,
             overlay: None,
             tray: Arc::default(),
             prefs,
+            config_path,
+            saved,
+            config_error,
+            running: None,
         }
     }
 
@@ -148,12 +180,12 @@ impl Studio {
     }
 
     fn insert(&mut self, name: String, crosshair: Crosshair) {
-        self.profiles.insert(self.selected + 1, Profile { name, crosshair });
-        self.select(self.selected + 1);
+        self.profiles.push(Profile { id: config::new_id(&name, &self.profiles), name, crosshair });
+        self.select(self.profiles.len() - 1);
     }
 
     pub fn duplicate(&mut self) {
-        let Profile { name, crosshair } = self.profiles[self.selected].clone();
+        let Profile { name, crosshair, .. } = self.profiles[self.selected].clone();
         self.insert(format!("{name} copy"), crosshair);
     }
 
@@ -211,6 +243,7 @@ impl Studio {
             (true, false) => &["hide"],
         };
         rune::release_instance();
+        self.running = None;
         match updater.launch(args) {
             Ok(()) => std::process::exit(0),
             Err(error) => {
@@ -234,6 +267,11 @@ impl Studio {
             Command::Show => self.set_visible(true),
             Command::Hide => self.set_visible(false),
             Command::Next => self.select((self.selected + 1) % self.profiles.len()),
+            Command::Use(id) => {
+                if let Some(index) = self.profiles.iter().position(|p| p.id == id) {
+                    self.select(index);
+                }
+            }
             Command::Quit => quit(),
         }
     }
@@ -268,23 +306,95 @@ impl Studio {
         self.sync_overlay();
     }
 
+    fn config(&self) -> Config {
+        Config { auto_update: self.auto_update(), display: self.display.clone(), profiles: self.profiles.clone() }
+    }
+
     fn save(&mut self) {
         let results = [
-            store(&mut self.prefs, "profiles", &model::save(&self.profiles)),
-            store(&mut self.prefs, "selected", &self.selected),
+            store(&mut self.prefs, "profile", &self.profiles[self.selected].id),
             store(&mut self.prefs, "visible", &self.visible),
-            store(&mut self.prefs, "auto_update", &self.auto_update.load(Ordering::Relaxed)),
-            match &self.display {
-                Some(name) => store(&mut self.prefs, "display", name),
-                None if self.prefs.contains("display") => self.prefs.remove("display"),
-                None => Ok(()),
-            },
         ];
         if let Some(error) = results.into_iter().find_map(Result::err) {
-            eprintln!("crosshair: can't save settings: {error}");
-            self.notice = Some("Settings couldn't be saved.");
+            eprintln!("crosshair: can't save what is on screen: {error}");
+        }
+        let config = self.config();
+        let Some(path) = self.config_path.as_ref().filter(|_| config != self.saved) else { return };
+        match config::save(path, &self.saved, &config) {
+            Ok(written) => self.adopt(written),
+            Err(problem) => {
+                eprintln!("crosshair: can't save {}: {problem}", path.display());
+                self.config_error = Some(problem.to_string());
+                self.notice = Some("Not saved. See the App tab.");
+            }
         }
     }
+
+    /// Takes over settings that were just read from or written to the config file.
+    fn adopt(&mut self, config: Config) {
+        self.config_error = None;
+        if config != self.config() {
+            let id = &self.profiles[self.selected].id;
+            self.selected = config.profiles.iter().position(|p| p.id == *id).unwrap_or(0);
+            self.profiles.clone_from(&config.profiles);
+            self.display.clone_from(&config.display);
+            self.auto_update.store(config.auto_update, Ordering::Relaxed);
+            if self.name.text != self.profiles[self.selected].name {
+                self.name = TextEdit::new(&self.profiles[self.selected].name);
+            }
+            self.sync_overlay();
+        }
+        self.saved = config;
+    }
+
+    /// Reads the config file again after a change. With a mistake in it, the settings stay.
+    fn reload(&mut self) {
+        match self.config_path.as_deref().map(config::load) {
+            Some(Ok(Some(config))) if config != self.saved => self.adopt(config),
+            Some(Ok(Some(_))) => self.config_error = None,
+            Some(Err(problem)) => {
+                eprintln!("crosshair: mistake in the config file: {problem}");
+                self.config_error = Some(problem.to_string());
+            }
+            // Deleted. The next change writes it again.
+            Some(Ok(None)) | None => {}
+        }
+    }
+
+    pub fn config_path(&self) -> Option<&std::path::Path> {
+        self.config_path.as_deref()
+    }
+}
+
+/// Reloads the config file whenever it changes, for as long as the app runs.
+fn watch(path: PathBuf, handle: AppHandle<Studio>) {
+    std::thread::spawn(move || {
+        let (changed, changes) = std::sync::mpsc::channel();
+        let result = rune_fs_watch::Watcher::new(move |_| {
+            let _ = changed.send(());
+        })
+        .and_then(|mut watcher| {
+            // Editors often replace a file instead of writing to it, so watch its folder. A link
+            // changes where it points to.
+            let folders =
+                [Some(path.clone()), path.canonicalize().ok()].map(|p| p.and_then(|p| Some(p.parent()?.to_owned())));
+            let [folder, linked] = folders;
+            for folder in folder.iter().chain(linked.iter().filter(|_| linked != folder)) {
+                watcher.watch(folder, rune_fs_watch::RecursiveMode::NonRecursive)?;
+            }
+            Ok(watcher)
+        });
+        let _watcher = match result {
+            Ok(watcher) => watcher,
+            Err(error) => return eprintln!("crosshair: can't watch the config file: {error}"),
+        };
+        while changes.recv().is_ok() {
+            // Let the editor finish writing.
+            std::thread::sleep(Duration::from_millis(50));
+            while changes.try_recv().is_ok() {}
+            handle.update(|s, _| s.reload());
+        }
+    });
 }
 
 /// Saves a setting if it changed. Each `Prefs::set` rewrites the file and waits for the disk, which
@@ -417,11 +527,22 @@ pub fn run(command: Option<Command>) {
                 s.updates = Updates::Found(Outcome::Installed("0.3.0".into()));
             }),
             ("no-hotkeys", |s| s.hotkeys = false),
+            ("mistake", |s| {
+                s.panel = Panel::App;
+                s.config_path = Some("~/.config/crosshair/config.toml".into());
+                s.config_error = Some("line 11: length must be a whole number from 0 to 30".into());
+            }),
         ],
         ..AppSpec::new(
             "Crosshair",
             (1040.0, 720.0),
-            || Studio::new(if rune::is_headless() { Prefs::memory() } else { Prefs::open(APP_ID) }),
+            || {
+                if rune::is_headless() {
+                    Studio::new(Prefs::memory(), None)
+                } else {
+                    Studio::new(Prefs::open(APP_ID), config::path())
+                }
+            },
             ui::view,
         )
     };
@@ -433,7 +554,8 @@ pub fn run(command: Option<Command>) {
 
     let opener = handle.clone();
     app = app.on_open_args(move |s, launch, _| {
-        match launch.args.first().and_then(|a| a.to_str()).and_then(Command::parse) {
+        let args: Vec<&str> = launch.args.iter().filter_map(|a| a.to_str()).collect();
+        match Command::parse(&args) {
             Some(command) => s.run(command),
             None => opener.open(),
         }
@@ -461,6 +583,10 @@ pub fn run(command: Option<Command>) {
         let watcher = handle.clone();
         let tray = start_tray(handle.clone());
         handle.update(move |s, _| {
+            s.running = cli::mark_running();
+            if let Some(path) = s.config_path.clone() {
+                watch(path, app_handle.clone());
+            }
             s.handle = Some(app_handle);
             if let Some(updater) = updater {
                 s.updater = Some(updater.clone());
@@ -489,7 +615,7 @@ fn start_tray(handle: AppHandle<Studio>) -> Arc<Mutex<Option<Tray>>> {
             handle.update(|s, _| s.restart(true));
         }
         TrayEvent::Menu(id) => {
-            if let Some(command) = Command::parse(&id) {
+            if let Some(command) = Command::parse(&[&id]) {
                 handle.update(move |s, _| s.run(command));
             }
         }

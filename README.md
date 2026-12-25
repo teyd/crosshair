@@ -16,6 +16,7 @@
 - **The 4:3 crosshair on a 1440p display.** Size it as in 1280×960 or 1920×1080, with sharp, pixelated, or soft edges.
 - **Out of the way.** Clicks go through it, it never takes focus, and its window is only as large as the crosshair.
 - **Profiles.** Switch with a hotkey. Share a crosshair as a short text code.
+- **Made for config files and agents.** Every setting is in one TOML file and on the command line.
 - **Signed updates.** A new version installs in the background and never interrupts you.
 
 Crosshair doesn't inject code, hook the renderer, or read another program's memory.
@@ -38,9 +39,39 @@ Windows and macOS show a warning because the files carry no paid developer certi
 | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------ |
 | ![A cyan cross with a gap on snow](docs/screenshots/normal.png) | ![A cyan dot at night](docs/screenshots/dot.png) | ![The update settings](docs/screenshots/app.png) |
 
+## Config file
+
+Every setting is in one TOML file, which the settings window edits too. Crosshair applies your changes as soon as you
+save the file, and it keeps your comments.
+
+```toml
+auto_update = true
+display = "primary"
+
+[profiles.night]
+name = "Night"
+color = "#00FFFF"
+length = 6
+gap = 2 # just enough for the dot
+dot = 2
+resolution = "1280x960"
+filter = "pixelated"
+```
+
+Settings you leave out keep their default. If the file has a mistake, Crosshair names the line and keeps the last good
+settings.
+
+| System  | Path                                                  |
+| ------- | ----------------------------------------------------- |
+| Linux   | `~/.config/crosshair/config.toml`                     |
+| Windows | `%APPDATA%\crosshair\config.toml`                     |
+| macOS   | `~/Library/Application Support/crosshair/config.toml` |
+
+The file names its [JSON schema](docs/config.schema.json), so editors that support it complete and check the settings.
+
 ## Commands
 
-Run `crosshair` to open the settings. The other commands also control an instance that is already running.
+Run `crosshair` to open the settings window.
 
 | Command            | Hotkey         | Effect                                           |
 | ------------------ | -------------- | ------------------------------------------------ |
@@ -51,6 +82,29 @@ Run `crosshair` to open the settings. The other commands also control an instanc
 | `crosshair quit`   |                | Quits the app.                                   |
 
 The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
+
+These commands change the settings, whether or not the app runs:
+
+```sh
+crosshair list                                  # every setting, its value, and what it takes
+crosshair set profiles.night.color=#FF0000      # a new id adds a profile
+crosshair use night
+crosshair check                                 # finds mistakes in the config file
+crosshair render night.png night                # draws a profile into an enlarged image
+```
+
+`crosshair help` lists them all. In a Windows terminal, pipe the output to see it: `crosshair list | more`.
+
+## AI agents
+
+Agents can do everything the settings window can. Every settings command takes `--json` and ends with a stable exit
+code, and `render` lets an agent look at its work. `crosshair skill` prints instructions for agents, which you can save
+as a skill:
+
+```sh
+mkdir -p ~/.agents/skills/crosshair
+crosshair skill > ~/.agents/skills/crosshair/SKILL.md
+```
 
 ## Updates
 

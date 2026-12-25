@@ -13,6 +13,15 @@ cargo test
 
 A build from source never updates itself, because it has no update key.
 
+## Add a setting
+
+The tables `GLOBAL` and `PROFILE` in `src/config.rs` describe every setting. The config file, the command line, and the
+JSON schema follow from them. Afterwards, update the published schema:
+
+```sh
+cargo run -- schema > docs/config.schema.json
+```
+
 ## Render the settings window to an image
 
 ```sh

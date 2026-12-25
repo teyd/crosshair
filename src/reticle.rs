@@ -207,6 +207,47 @@ pub fn draw(mut shape: Shape, c: &Crosshair, scale: [f32; 2], origin: [f32; 2], 
     marks(c, scale, 0).into_iter().fold(shape, |shape, mark| mark.draw(shape, origin, zoom, Color::srgb(c.color)))
 }
 
+/// `c` on grey with `zoom` image pixels per physical pixel, as RGBA with its width and height.
+pub fn image(c: &Crosshair, scale: [f32; 2], zoom: i32) -> ([u32; 2], Vec<u8>) {
+    const GREY: f32 = 128.0;
+    let [rx, ry] = reach(c, scale);
+    let [width, height] = [2 * rx, 2 * ry].map(|v| v as usize);
+    let mut pixels = vec![[GREY; 3]; width * height];
+    let mut blend = |x: i32, y: i32, color: [u8; 3], alpha: f32| {
+        let alpha = alpha * c.opacity as f32 / 100.0;
+        let pixel = &mut pixels[(y + ry) as usize * width + (x + rx) as usize];
+        *pixel = [0, 1, 2].map(|i| pixel[i] + (f32::from(color[i]) - pixel[i]) * alpha);
+    };
+    if filter(c) == Filter::Sharp {
+        let [_, r, g, b] = c.color.to_be_bytes();
+        let outline = if c.outline > 0 { marks(c, scale, c.outline) } else { Vec::new() };
+        for (marks, color) in [(outline, [0; 3]), (marks(c, scale, 0), [r, g, b])] {
+            for (x, y) in (-ry..ry).flat_map(|y| (-rx..rx).map(move |x| (x, y))) {
+                // Round dots have smooth edges, so count how much of the pixel is covered.
+                let points =
+                    (0..16).map(|i| [x as f32 + (i % 4) as f32 / 4.0 + 0.125, y as f32 + (i / 4) as f32 / 4.0 + 0.125]);
+                let covered = points.filter(|p| marks.iter().any(|m| m.contains(*p))).count();
+                blend(x, y, color, covered as f32 / 16.0);
+            }
+        }
+    } else {
+        for ([x, y, w], [r, g, b, a]) in Raster::new(c).runs(scale, filter(c)) {
+            (x..x + w).for_each(|x| blend(x, y, [r, g, b], f32::from(a) / 255.0));
+        }
+    }
+    let zoom = zoom as usize;
+    let at = |x: usize, y: usize| pixels[y / zoom * width + x / zoom].map(|v| v.round() as u8);
+    let size = [width * zoom, height * zoom];
+    let mut out = Vec::with_capacity(size[0] * size[1] * 4);
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let [r, g, b] = at(x, y);
+            out.extend([r, g, b, 255]);
+        }
+    }
+    (size.map(|v| v as u32), out)
+}
+
 /// Where the overlay window goes on a display of `display` pixels with `density` pixels per
 /// point, as `[x, y, width, height]` in points.
 ///

@@ -473,6 +473,14 @@ fn crosshair_settings(s: &Studio, k: &Kit) -> Vec<El> {
     ]
 }
 
+/// Where the settings are, and what is wrong with them.
+fn config_file(s: &Studio) -> Option<El> {
+    let line = |shown: String, color: u32| text(shown).font(SMALL).color(Color::srgb(color)).w_full().wrap_anywhere();
+    let path = line(s.config_path()?.display().to_string(), MUTED);
+    let error = s.config_error.as_ref().map(|error| line(format!("Mistake in the file, {error}"), INK).role("alert"));
+    Some(section("Config file", [Some(path), error].into_iter().flatten()))
+}
+
 /// Settings that apply whichever profile is selected.
 fn app_settings(s: &Studio, k: &Kit) -> Vec<El> {
     let mut sections = Vec::new();
@@ -491,6 +499,7 @@ fn app_settings(s: &Studio, k: &Kit) -> Vec<El> {
         sections.push(section("Display", [pick]));
     }
     sections.push(updates(s, k));
+    sections.extend(config_file(s));
     sections
 }
 
