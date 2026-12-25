@@ -22,10 +22,10 @@ crosshair set profiles.dot.color=#FF0000 profiles.dot.dot=6   # all or none
 crosshair set profiles.sniper.length=0 profiles.sniper.dot=2  # an unknown id adds a profile
 crosshair use sniper
 crosshair remove sniper
-crosshair show | hide | toggle | next | quit
+crosshair start | show | hide | toggle | next | quit
 ```
 
-`show`, `hide`, `toggle` and `next` start the app if it isn't running. Start it in the background, because it keeps
+`start`, `show`, `hide`, `toggle` and `next` start the app if it isn't running. Start it in the background, because it keeps
 running.
 
 Look at the result before you report it:

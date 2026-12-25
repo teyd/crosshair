@@ -12,7 +12,7 @@ use rune_toml::Value;
 
 use crate::app::{self, APP_ID, Command};
 use crate::config::{self, Config, Problem, object};
-use crate::{reticle, update};
+use crate::{autostart, reticle, update};
 
 pub const USAGE: &str = "\
 Usage: crosshair [COMMAND]
@@ -20,6 +20,7 @@ Usage: crosshair [COMMAND]
 Without a command, opens the settings window.
 
 Control the crosshair, and start the app if it isn't running:
+  start                   run in the background, without the settings window
   toggle                  show or hide the crosshair
   show | hide             show or hide it
   next                    switch to the next profile
@@ -219,6 +220,10 @@ fn changed(path: &Path, old: &Config, new: &Config) -> Result<Reply, Failure> {
     let changed = old != new;
     if changed {
         config::save(path, old, new)?;
+        // A running app does this itself.
+        if old.autostart != new.autostart && !is_running() {
+            autostart::set(new.autostart).map_err(|message| Problem { line: None, message })?;
+        }
     }
     Ok(Reply::new(if changed { "Saved." } else { "Nothing to change." }, [("changed", changed.into())]))
 }

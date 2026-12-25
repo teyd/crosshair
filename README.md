@@ -45,6 +45,7 @@ Every setting is in one TOML file, which the settings window edits too. Crosshai
 save the file, and it keeps your comments.
 
 ```toml
+autostart = true
 auto_update = true
 toggle_hotkey = "Ctrl+Shift+X"
 next_hotkey = "none"
@@ -75,13 +76,14 @@ The file names its [JSON schema](docs/config.schema.json), so editors that suppo
 
 Run `crosshair` to open the settings window.
 
-| Command            | Hotkey         | Effect                                           |
-| ------------------ | -------------- | ------------------------------------------------ |
-| `crosshair toggle` | `Ctrl+Shift+X` | Shows or hides the crosshair.                    |
-| `crosshair next`   | `Ctrl+Shift+C` | Switches to the next profile.                    |
-| `crosshair show`   |                | Shows the crosshair without the settings window. |
-| `crosshair hide`   |                | Hides the crosshair.                             |
-| `crosshair quit`   |                | Quits the app.                                   |
+| Command            | Hotkey         | Effect                                               |
+| ------------------ | -------------- | ---------------------------------------------------- |
+| `crosshair toggle` | `Ctrl+Shift+X` | Shows or hides the crosshair.                        |
+| `crosshair next`   | `Ctrl+Shift+C` | Switches to the next profile.                        |
+| `crosshair start`  |                | Runs in the background, without the settings window. |
+| `crosshair show`   |                | Shows the crosshair without the settings window.     |
+| `crosshair hide`   |                | Hides the crosshair.                                 |
+| `crosshair quit`   |                | Quits the app.                                       |
 
 You can choose other hotkeys in the **App** tab. The crosshair stays on screen when you close the settings window. To quit, use the tray icon or `crosshair quit`.
 

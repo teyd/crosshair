@@ -500,6 +500,13 @@ fn hotkeys(s: &Studio, k: &Kit) -> El {
     section("Hotkeys", rows.chain(wait))
 }
 
+fn startup(s: &Studio, k: &Kit) -> El {
+    let on = s.autostart;
+    let switch = Switch::new(on).key("autostart").on_toggle(move |s: &mut Studio| s.set_autostart(!on));
+    let error = s.autostart_error.as_ref().map(|error| note(error.as_str(), INK).role("alert"));
+    section("Startup", [toggle_row("Start when I log in", switch, k)].into_iter().chain(error))
+}
+
 fn whats_new() -> El {
     let lines = CHANGELOG.lines().filter(|line| !line.is_empty()).map(|line| match line.strip_prefix("### ") {
         Some(title) => text(title).font(BODY).color(Color::srgb(INK)),
@@ -533,6 +540,7 @@ fn app_settings(s: &Studio, k: &Kit) -> Vec<El> {
         sections.push(section("Display", [pick]));
     }
     sections.push(hotkeys(s, k));
+    sections.push(startup(s, k));
     sections.push(updates(s, k));
     sections.extend(config_file(s));
     sections.push(whats_new());

@@ -16,7 +16,7 @@ use rune_kit::{ShortcutRecorderState, shortcut_error_message};
 use crate::config::{self, Config};
 use crate::model::{Crosshair, Filter, Profile, Resolution, STRETCHED};
 use crate::update::{Outcome, Updater};
-use crate::{cli, reticle, ui};
+use crate::{autostart, cli, reticle, ui};
 
 pub const APP_ID: &str = "io.github.teyd.Crosshair";
 
@@ -46,6 +46,8 @@ fn desktop_assigns_hotkeys() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Run without the settings window, with the crosshair shown or hidden as it was.
+    Start,
     Toggle,
     Show,
     Hide,
@@ -58,6 +60,7 @@ pub enum Command {
 impl Command {
     pub fn parse(args: &[&str]) -> Option<Self> {
         Some(match args {
+            ["start"] => Self::Start,
             ["toggle"] => Self::Toggle,
             ["show"] => Self::Show,
             ["hide"] => Self::Hide,
@@ -119,6 +122,9 @@ pub struct Studio {
     /// New hotkeys work from the next start on.
     pub hotkeys_wait: bool,
     pub updates: Updates,
+    pub autostart: bool,
+    /// Why the last change to the start at login failed.
+    pub autostart_error: Option<String>,
     updater: Option<Arc<Updater>>,
     auto_update: Arc<AtomicBool>,
     handle: Option<AppHandle<Studio>>,
@@ -171,6 +177,8 @@ impl Studio {
             hotkeys_refused: false,
             hotkeys_wait: false,
             updates: Updates::Unsupported,
+            autostart: saved.autostart,
+            autostart_error: None,
             updater: None,
             auto_update: Arc::new(AtomicBool::new(saved.auto_update)),
             handle: None,
@@ -257,6 +265,21 @@ impl Studio {
         self.save();
     }
 
+    pub fn set_autostart(&mut self, on: bool) {
+        self.autostart = on;
+        self.save();
+        self.register_autostart(autostart_task(on));
+    }
+
+    /// Runs `task` beside the window, because the system may take its time.
+    fn register_autostart(&self, task: fn() -> Result<(), String>) {
+        let Some(handle) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            let error = task().inspect_err(|error| eprintln!("crosshair: {error}")).err();
+            handle.update(move |s, _| s.autostart_error = error);
+        });
+    }
+
     pub fn set_auto_update(&mut self, on: bool) {
         self.auto_update.store(on, Ordering::Relaxed);
         self.save();
@@ -274,11 +297,7 @@ impl Studio {
     /// Starts the installed update in place of this process, with or without the settings window.
     pub fn restart(&mut self, windowless: bool) {
         let Some(updater) = &self.updater else { return };
-        let args: &[&str] = match (windowless, self.visible) {
-            (false, _) => &[],
-            (true, true) => &["show"],
-            (true, false) => &["hide"],
-        };
+        let args: &[&str] = if windowless { &["start"] } else { &[] };
         rune::release_instance();
         self.running = None;
         match updater.launch(args) {
@@ -353,6 +372,7 @@ impl Studio {
 
     fn run(&mut self, command: Command) {
         match command {
+            Command::Start => {}
             Command::Toggle => self.set_visible(!self.visible),
             Command::Show => self.set_visible(true),
             Command::Hide => self.set_visible(false),
@@ -398,6 +418,7 @@ impl Studio {
 
     fn config(&self) -> Config {
         Config {
+            autostart: self.autostart,
             auto_update: self.auto_update(),
             display: self.display.clone(),
             hotkeys: self.hotkeys.clone(),
@@ -434,6 +455,10 @@ impl Studio {
             self.profiles.clone_from(&config.profiles);
             self.display.clone_from(&config.display);
             self.adopt_hotkeys(&config.hotkeys);
+            if self.autostart != config.autostart {
+                self.autostart = config.autostart;
+                self.register_autostart(autostart_task(config.autostart));
+            }
             self.auto_update.store(config.auto_update, Ordering::Relaxed);
             if self.name.text != self.profiles[self.selected].name {
                 self.name = TextEdit::new(&self.profiles[self.selected].name);
@@ -460,6 +485,10 @@ impl Studio {
     pub fn config_path(&self) -> Option<&std::path::Path> {
         self.config_path.as_deref()
     }
+}
+
+fn autostart_task(on: bool) -> fn() -> Result<(), String> {
+    if on { || autostart::set(true) } else { || autostart::set(false) }
 }
 
 /// Reloads the config file whenever it changes, for as long as the app runs.
@@ -620,7 +649,7 @@ pub fn run(command: Option<Command>) {
             ("soft", |s| enlarged_dot(s, Filter::Soft)),
             ("updated", |s| {
                 s.panel = Panel::App;
-                s.updates = Updates::Found(Outcome::Installed("0.3.0".into()));
+                s.updates = Updates::Found(Outcome::Installed("1.0.0".into()));
             }),
             ("no-hotkeys", |s| {
                 s.panel = Panel::App;
@@ -692,6 +721,9 @@ pub fn run(command: Option<Command>) {
                 watch(path, app_handle.clone());
             }
             s.handle = Some(app_handle);
+            if s.autostart {
+                s.register_autostart(autostart::restore);
+            }
             if !desktop_assigns_hotkeys() {
                 s.register_hotkeys(0..HOTKEYS.len());
             }

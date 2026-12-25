@@ -4,6 +4,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "autostart": {
+      "type": "boolean",
+      "description": "Start Crosshair at login"
+    },
     "auto_update": {
       "type": "boolean",
       "description": "Install new versions in the background"

@@ -23,6 +23,7 @@ const FILTERS: [&str; 3] = ["sharp", "pixelated", "soft"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub autostart: bool,
     pub auto_update: bool,
     /// Name of the display to draw on; `None` is the primary one.
     pub display: Option<String>,
@@ -56,7 +57,14 @@ pub struct Setting<T> {
     set: fn(&mut T, &Value),
 }
 
-pub static GLOBAL: [Setting<Config>; 4] = [
+pub static GLOBAL: [Setting<Config>; 5] = [
+    Setting {
+        key: "autostart",
+        kind: Kind::Switch,
+        about: "Start Crosshair at login",
+        get: |c| Some(c.autostart.into()),
+        set: |c, v| c.autostart = on(v),
+    },
     Setting {
         key: "auto_update",
         kind: Kind::Switch,
@@ -398,7 +406,7 @@ fn blank(id: &str) -> Profile {
 impl Default for Config {
     fn default() -> Self {
         let hotkeys = ["Ctrl+Shift+X", "Ctrl+Shift+C"].map(|keys| keys.parse().ok());
-        Self { auto_update: true, display: None, hotkeys, profiles: model::presets() }
+        Self { autostart: false, auto_update: true, display: None, hotkeys, profiles: model::presets() }
     }
 }
 
@@ -507,6 +515,7 @@ pub fn fresh(config: &Config) -> Result<String, Problem> {
         "#:schema {SCHEMA_URL}\n\
          # Crosshair applies changes to this file as soon as you save it.\n\
          # `crosshair list` explains every setting, `crosshair check` finds mistakes.\n\n\
+         autostart = false\n\
          auto_update = true\n\
          toggle_hotkey = \"Ctrl+Shift+X\"\n\
          next_hotkey = \"Ctrl+Shift+C\"\n"
@@ -578,6 +587,7 @@ pub fn open(path: &Path, prefs: &Prefs) -> Result<Config, Problem> {
         return Ok(config);
     }
     let config = Config {
+        autostart: false,
         auto_update: prefs.get("auto_update").unwrap_or(true),
         display: prefs.get("display"),
         hotkeys: Config::default().hotkeys,
