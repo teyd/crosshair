@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="tile" x2="0.28" y2="1"><stop stop-color="#34383c"/><stop offset="1" stop-color="#07080a"/></linearGradient>
+  <linearGradient id="face" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#dae1e6"/></linearGradient>
+  <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="23"/></filter>
+</defs>
+<path d="M350 100H674C854 100 924 170 924 350V674C924 854 854 924 674 924H350C170 924 100 854 100 674V350C100 170 170 100 350 100Z" fill="url(#tile)"/>
+<path d="M350 100H674C854 100 924 170 924 350V674C924 854 854 924 674 924H350C170 924 100 854 100 674V350C100 170 170 100 350 100Z" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="5"/>
+<path d="M448 208H576V448H816V576H576V816H448V576H208V448H448Z" transform="translate(0 36)" filter="url(#shadow)"/>
+<path d="M448 208H576V448H816V576H576V816H448V576H208V448H448Z" transform="translate(0 22)" fill="#00ffff"/>
+<path d="M448 208H576V448H816V576H576V816H448V576H208V448H448Z" fill="url(#face)"/>
+</svg>

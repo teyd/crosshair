@@ -31,6 +31,10 @@ cargo run --features snap -- --snap out/settings.png --scene pixelated
 The scenes are listed under `scenes` in `src/app.rs`. The README images in `docs/screenshots` come from
 `scripts/screenshots.sh`. Run it after you change the settings window.
 
+## Change the icon
+
+Draw in `assets/crosshair.svg`, then run `scripts/icons.sh`. It writes the icon files for every system.
+
 ## Publish a release
 
 Before the first release, run `scripts/setup-release.sh` once. It needs the GitHub repository and a signed-in `gh`.

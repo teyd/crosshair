@@ -912,6 +912,7 @@ fn tray_menu(visible: bool, updated: bool) -> Vec<TrayItem> {
 }
 
 /// A white cross with a centre gap.
+#[cfg(target_os = "macos")]
 fn tray_icon() -> TrayIcon {
     const SIZE: i32 = 44;
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -925,6 +926,25 @@ fn tray_icon() -> TrayIcon {
     TrayIcon::rgba(SIZE as u32, SIZE as u32, pixels).template(true)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn tray_icon() -> TrayIcon {
+    let limits = rune_codecs::DecodeLimits::default();
+    let png = rune_codecs::png::decode_rgba8(include_bytes!("../assets/tray.png"), limits);
+    let png = png.expect("a test decodes this file");
+    TrayIcon::rgba(png.info.width, png.info.height, png.pixels)
+}
+
+/// Shows the app's icon on its window. The macOS app has it too, but copies from before 0.5 that
+/// updated themselves don't.
+fn set_icon() {
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(target_os = "windows"))]
+    if let Err(error) = rune::set_app_icon(include_bytes!("../assets/crosshair.png").as_slice()) {
+        eprintln!("crosshair: no icon: {error}");
+    }
+}
+
 /// Shows what `filter` does to a round shape, for screenshots.
 fn enlarged_dot(s: &mut Studio, filter: Filter) {
     s.select(2);
@@ -934,6 +954,7 @@ fn enlarged_dot(s: &mut Studio, filter: Filter) {
 pub fn run(command: Option<Command>) {
     let headless = rune::is_headless();
     rune::set_app_id(APP_ID);
+    set_icon();
     // A second launch hands its arguments to the first one (`on_open_args`) and ends here.
     if !headless && !rune::single_instance(APP_ID) {
         return;
@@ -1095,4 +1116,13 @@ fn start_tray(handle: AppHandle<Studio>) -> Arc<Mutex<Option<Tray>>> {
     });
     let tray = tray.inspect_err(|error| eprintln!("crosshair: no tray icon: {error}")).ok();
     Arc::new(Mutex::new(tray))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_tray_icon_is_a_readable_image() {
+        super::tray_icon();
+    }
 }

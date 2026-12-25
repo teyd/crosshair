@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/crosshair.png" alt="" width="112">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/settings.png" alt="The Crosshair settings window with a white cross in front of a landscape" width="820">
 </p>
 
